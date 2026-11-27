@@ -112,7 +112,7 @@ def _api(dll, name, argtypes, restype=None):
 
 RegisterClassExW = _api(user32, "RegisterClassExW", [ctypes.POINTER(WNDCLASSEXW)], wintypes.ATOM)
 SetWindowLongPtrW = _api(user32, "SetWindowLongPtrW",
-                         [HWND, ctypes.c_int, LPARAM], LPARAM)
+                         [HWND, ctypes.c_int, ctypes.c_void_p], LPARAM)
 CallWindowProcW = _api(user32, "CallWindowProcW",
                        [LPARAM, HWND, ctypes.c_uint, WPARAM, LPARAM], LRESULT)
 CreateWindowExW = _api(user32, "CreateWindowExW",
@@ -681,8 +681,10 @@ class App:
         # 否则 EM_SETBKCOLOR 的白色优先级更高，会覆盖深色主题。
         user32.SendMessageW(self.hwnd_table, EM_SETBKCOLOR, 0, C_BG)
         # 子类化表格：滚动时立刻重绘图标列，否则图标要等下一次 1s 刷新才对齐
+        # 回调对象必须保存在实例上：临时对象被 ctypes 回收后，消息一到就跳进已释放内存
+        self._table_proc_ref = WNDPROC(self._table_proc)
         self._table_oldproc = SetWindowLongPtrW(
-            self.hwnd_table, GWL_WNDPROC, WNDPROC(self._table_proc))
+            self.hwnd_table, GWL_WNDPROC, self._table_proc_ref)
         user32.InvalidateRect(self.hwnd_search, None, True)
         user32.UpdateWindow(self.hwnd_search)
         self.icon_default = self._default_icon()
