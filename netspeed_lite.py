@@ -268,10 +268,14 @@ ID_SEARCH, ID_TABLE = 100, 101
 ID_DETAIL, ID_EXIT, ID_ETW, ID_RESET = 1, 2, 3, 4
 ID_INTERVAL_BASE = 10
 ID_SORT_BASE = 200
+ID_FILTER_BASE = 220
+FILTER_MODES = ((None, "全部"), ("alive", "活"), ("dead", "死"))
+FILTER_W = 54
 SORT_KEYS = (("down", "↓实时"), ("up", "↑实时"),
              ("total_down", "↓总量"), ("total_up", "↑总量"),
              ("n", "连接"), ("name", "进程"), ("pid", "PID"))
 SORT_X, SORT_Y, SORT_W, SORT_H, SORT_GAP = 530, 179, 74, 26, 2
+FILTER_X = SORT_X - len(FILTER_MODES) * (FILTER_W + SORT_GAP) - 6
 BS_PUSHBUTTON = 0
 WM_CTLCOLORBTN = 0x0135
 
@@ -473,8 +477,28 @@ class ConnWatcher:
         self.first = True
         self.total_conn = self.total_pid = 0
         self.prev_counts = {}   # pid -> 上次连接数，用于算 Δ连接
+        self.alive = {}         # pid -> bool 活死缓存，供"活/死"筛选
+        self.alive_ts = {}      # pid -> 上次检查时间戳（30 秒内不重查）
         self.etw = None         # 提权采集器的状态（按需刷新）
         self.etw_status = "未启用（托盘菜单可开启）"
+
+    def is_alive(self, pid):
+        """活死判断：结果缓存 30 秒（psutil 查名有开销，134 个 PID 不宜每秒全查）。"""
+        now = time.monotonic()
+        ts = self.alive_ts.get(pid)
+        if ts is not None and now - ts < 30.0:
+            return self.alive.get(pid, True)
+        a = False
+        try:
+            psutil.Process(pid).name()
+            a = True
+        except psutil.NoSuchProcess:
+            a = False
+        except Exception:
+            a = True  # 查询异常（如权限）宁可当活进程
+        self.alive[pid] = a
+        self.alive_ts[pid] = now
+        return a
 
     def _name(self, pid):
         # 1) 采集器（管理员）记下的名字最可靠，覆盖已退出进程
@@ -555,6 +579,8 @@ class ConnWatcher:
                 "total_down": tot[0], "total_up": tot[1],
             })
         # 抓贼优先：有真实流量的按下载速度降序，其余按连接数
+        for r in rows:
+            r["alive"] = self.is_alive(r["pid"])
         rows.sort(key=lambda r: (bool(self.etw), r["down"], r["n"]), reverse=True)
         self.rows = rows[:300]
         self.total_pid = len(groups)
@@ -575,7 +601,9 @@ class App:
         self.search_text = ""
         self.sort_key = "down"
         self.sort_desc = True
+        self.filter_mode = None    # None=全部 / "alive"=活 / "dead"=死
         self.sort_buttons = []
+        self.filter_buttons = []
         self.icon_cache = {}
         self.icon_rows = []
         self.icon_default = None
@@ -672,6 +700,16 @@ class App:
             _api(uxtheme, "SetWindowTheme",
                  [HWND, wintypes.LPCWSTR, wintypes.LPCWSTR], ctypes.c_long)(btn, "", "")
             self.sort_buttons.append(btn)
+        # 活/死筛选按钮：插在搜索框与排序按钮之间的空档
+        for i, (mode, label) in enumerate(FILTER_MODES):
+            btn = CreateWindowExW(
+                0, "Button", label, WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                FILTER_X + i * (FILTER_W + SORT_GAP), SORT_Y, FILTER_W, SORT_H,
+                self.hwnd_detail, ctypes.c_void_p(ID_FILTER_BASE + i), hinst, None)
+            user32.SendMessageW(btn, WM_SETFONT, self.fonts["note"], 1)
+            _api(uxtheme, "SetWindowTheme",
+                 [HWND, wintypes.LPCWSTR, wintypes.LPCWSTR], ctypes.c_long)(btn, "", "")
+            self.filter_buttons.append(btn)
         self.update_sort_buttons()
         # Win10 视觉样式下 Edit 忽略 WM_CTLCOLOREDIT 的背景色，禁主题后才吃深色画刷。
         _api(uxtheme, "SetWindowTheme",
@@ -928,6 +966,9 @@ class App:
         for i, (key, label) in enumerate(SORT_KEYS):
             mark = ("▼" if self.sort_desc else "▲") if key == self.sort_key else ""
             user32.SetWindowTextW(self.sort_buttons[i], label + mark)
+        for i, (mode, label) in enumerate(FILTER_MODES):
+            mark = " ●" if self.filter_mode == mode else ""
+            user32.SetWindowTextW(self.filter_buttons[i], label + mark)
 
     def update_table(self):
         """生成表格文本到原生 Edit 控件；刷新前后保持滚动位置不跳顶。"""
@@ -945,6 +986,10 @@ class App:
         rows = [r for r in self.conns.rows
                 if not q or q in r["name"].lower() or q in str(r["pid"])
                 or q in r["ep"].lower()]
+        if self.filter_mode == "alive":
+            rows = [r for r in rows if r["alive"]]
+        elif self.filter_mode == "dead":
+            rows = [r for r in rows if not r["alive"]]
         if self.sort_key == "name":
             rows.sort(key=lambda r: str(r["name"]).lower(), reverse=self.sort_desc)
         else:
@@ -963,6 +1008,8 @@ class App:
             td = format_bytes(r.get("total_down", 0)) if has_etw else "-"
             tu = format_bytes(r.get("total_up", 0)) if has_etw else "-"
             flags = []
+            if not r["alive"]:
+                flags.append("DEAD")
             if r["ext"]:
                 flags.append("EXT")
             if r["new"]:
@@ -978,9 +1025,10 @@ class App:
         sort_tag = f"排序 {key_label}{'▼' if self.sort_desc else '▲'}"
         lines.extend([
             "",
-            f"{self.conns.etw_status} · {sort_tag}",
+            f"{self.conns.etw_status} · {sort_tag} · 筛选 {dict((m, l) for m, l in FILTER_MODES).get(self.filter_mode, '全部')}",
             f"累计自 {since_txt}（跨重启连续；托盘菜单可重置）· 连接数 = TCP/UDP 端点对数，不是网速",
-            "EXT=公网远端 NEW=本秒新端点 · ↓/↑实时与总量来自 ETW（需管理员），未启用显示 -",
+            "EXT=公网远端 NEW=本秒新端点 DEAD=进程已结束(连接清零属正常) · ↓/↑实时与总量来自 ETW（需管理员），未启用显示 -",
+            "(已退出) = 该进程已结束，名字是它在退出前被记录下来的才显示真名；2026-11-27 14:00 之前退出且未记录过名字的进程无法追溯，只保留 PID 与累计流量。新进程不会再出现无名死条目。",
         ])
         self.icon_rows = ([None, None]
                           + [self.get_proc_icon(r["pid"], r["name"]) for r in rows])
@@ -1048,6 +1096,12 @@ class App:
                 self.sort_desc = not self.sort_desc
             else:
                 self.sort_key, self.sort_desc = key, True
+            self.update_sort_buttons()
+            self.update_table()
+            user32.InvalidateRect(self.hwnd_detail, None, True)
+        elif ID_FILTER_BASE <= cmd < ID_FILTER_BASE + len(FILTER_MODES):
+            mode = FILTER_MODES[cmd - ID_FILTER_BASE][0]
+            self.filter_mode = None if self.filter_mode == mode else mode
             self.update_sort_buttons()
             self.update_table()
             user32.InvalidateRect(self.hwnd_detail, None, True)
@@ -1231,5 +1285,24 @@ class App:
                 break
 
 
+def _ensure_admin() -> bool:
+    """非管理员则弹 UAC 重启自己并返回 False。提权后活进程全部可取名、
+    连接表可归属所有进程（含系统提权进程）。"""
+    try:
+        if shell32.IsUserAnAdmin():
+            return True
+    except Exception:
+        return True  # 查询失败不拦，保持旧行为
+    if getattr(sys, "frozen", False):
+        exe, arg = sys.executable, ""
+    else:
+        pyw = sys.executable.replace("python.exe", "pythonw.exe")
+        exe = pyw if os.path.exists(pyw) else sys.executable
+        arg = f'"{os.path.abspath(sys.argv[0])}"'
+    ret = shell32.ShellExecuteW(None, "runas", exe, arg, BASE, 0)
+    return int(ret) <= 32  # 失败时返回 True，降级继续跑（不卡死用户）
+
+
 if __name__ == "__main__":
-    App().run()
+    if _ensure_admin():
+        App().run()
