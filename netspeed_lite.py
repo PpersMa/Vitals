@@ -40,6 +40,7 @@ HMENU = ctypes.c_void_p
 HICON = ctypes.c_void_p
 HINSTANCE = ctypes.c_void_p
 WNDPROC = ctypes.WINFUNCTYPE(LRESULT, HWND, ctypes.c_uint, WPARAM, LPARAM)
+GWL_WNDPROC = -4
 WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, HWND, LPARAM)
 
 
@@ -110,6 +111,10 @@ def _api(dll, name, argtypes, restype=None):
 
 
 RegisterClassExW = _api(user32, "RegisterClassExW", [ctypes.POINTER(WNDCLASSEXW)], wintypes.ATOM)
+SetWindowLongPtrW = _api(user32, "SetWindowLongPtrW",
+                         [HWND, ctypes.c_int, LPARAM], LPARAM)
+CallWindowProcW = _api(user32, "CallWindowProcW",
+                       [LPARAM, HWND, ctypes.c_uint, WPARAM, LPARAM], LRESULT)
 CreateWindowExW = _api(user32, "CreateWindowExW",
                        [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
                         ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
@@ -472,9 +477,18 @@ class ConnWatcher:
         self.etw_status = "未启用（托盘菜单可开启）"
 
     def _name(self, pid):
-        if pid not in self.names:
+        # 1) 采集器（管理员）记下的名字最可靠，覆盖已退出进程
+        etw_names = (self.etw or {}).get("names") or {}
+        n = etw_names.get(str(pid))
+        if n:
+            self.names[pid] = n
+            return n
+        # 2) 本地查询；失败结果不永久缓存——进程可能稍后出现（PID 复用/新进程）
+        if pid not in self.names or str(self.names[pid]).startswith("?"):
             try:
                 self.names[pid] = psutil.Process(pid).name()
+            except psutil.NoSuchProcess:
+                self.names[pid] = "(已退出)"
             except Exception:
                 self.names[pid] = "?"
         return self.names[pid]
@@ -666,6 +680,9 @@ class App:
         # 只读表格用 EM_SETBKCOLOR；可编辑搜索框只靠 WM_CTLCOLOREDIT 返回画刷，
         # 否则 EM_SETBKCOLOR 的白色优先级更高，会覆盖深色主题。
         user32.SendMessageW(self.hwnd_table, EM_SETBKCOLOR, 0, C_BG)
+        # 子类化表格：滚动时立刻重绘图标列，否则图标要等下一次 1s 刷新才对齐
+        self._table_oldproc = SetWindowLongPtrW(
+            self.hwnd_table, GWL_WNDPROC, WNDPROC(self._table_proc))
         user32.InvalidateRect(self.hwnd_search, None, True)
         user32.UpdateWindow(self.hwnd_search)
         self.icon_default = self._default_icon()
@@ -850,6 +867,13 @@ class App:
             if y < pt.y or y + 16 > bottom:
                 continue
             DrawIconEx(hdc, 22, y, hicon, 16, 16, 0, None, DI_NORMAL)
+
+    def _table_proc(self, hwnd, msg, wp, lp):
+        # 滚动消息一到就重绘整个详情窗口，图标列与文本行立即对齐
+        if msg in (WM_VSCROLL, 0x020A, 0x020E):   # VSCROLL / MOUSEWHEEL / MOUSEHWHEEL
+            if self.hwnd_detail:
+                user32.InvalidateRect(self.hwnd_detail, None, False)
+        return CallWindowProcW(self._table_oldproc, hwnd, msg, wp, lp)
 
     def paint_detail(self, hdc, rc):
         user32.FillRect(hdc, ctypes.byref(rc), self.brushes["bg"])

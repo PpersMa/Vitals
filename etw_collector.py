@@ -86,6 +86,7 @@ class EtwCollector:
     def __init__(self):
         self.lock = threading.Lock()
         self.totals = {}       # pid -> [down_total, up_total]
+        self.names = {}        # pid -> 进程名（管理员侧查询，供主程序显示）
         self.rates = {}        # pid -> [down_bps, up_bps]
         self.evt_counts = {}   # pid -> [down_pkts, up_pkts]
         self.session = None
@@ -153,6 +154,17 @@ class EtwCollector:
         with self.lock:
             totals = {k: list(v) for k, v in self.totals.items()}
             counts = {k: list(v) for k, v in self.evt_counts.items()}
+        # 管理员权限下补记进程名：PID 还活着就记下，退出后主程序仍能显示真名
+        try:
+            import psutil
+            for pid in totals:
+                if pid not in self.names:
+                    try:
+                        self.names[pid] = psutil.Process(pid).name()
+                    except psutil.Error:
+                        pass
+        except Exception:
+            pass
         rates = {}
         for pid, (d, u) in totals.items():
             pd, pu = self._prev_totals.get(pid, (d, u))
@@ -170,6 +182,7 @@ class EtwCollector:
             "totals": {str(k): v for k, v in totals.items()},
             "rates": {str(k): v for k, v in self.rates.items()},
             "events": {str(k): v for k, v in counts.items()},
+            "names": {str(k): v for k, v in self.names.items()},
         }
         try:
             os.makedirs(STATE_DIR, exist_ok=True)
