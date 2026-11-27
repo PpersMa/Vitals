@@ -1,3 +1,4 @@
 psutil>=5.9
 pyetwkit>=3.2   ; 仅精确流量统计（管理员 ETW 采集器）需要，主程序不依赖
 Pillow>=10.0   ; 仅用于生成 app.ico，运行时不需要
+pythonnet>=3.0   ; 仅机器传感器采集器（machine_collector.py）需要

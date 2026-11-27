@@ -6,3 +6,4 @@ _legacy_*
 build/
 dist/
 *.spec
+lib/

@@ -248,9 +248,11 @@ C_SUB = 0xA6948A       # #8A94A6
 C_LINE = 0x4A4238      # #38424A
 C_BLUE = 0xF0B05A      # #5AB0F0
 C_PURPLE = 0xC89A6E    # #6E9AC8
+C_RED = 0x5050FF       # #FF5050 温度过热提示
 
-BAR_W, BAR_H = 78, 36
-DETAIL_W, DETAIL_H = 1080, 620
+BAR_W, BAR_H = 216, 36
+NET_SPLIT = 88         # 状态框左半网络 / 右半机器的分隔线 x
+DETAIL_W, DETAIL_H = 1080, 712
 TABLE_X, TABLE_W = 42, 1008   # 左侧 22px 留给进程图标栏
 
 # 原生 Edit 控件：表格可选中复制，搜索框实时筛选
@@ -274,7 +276,7 @@ FILTER_W = 54
 SORT_KEYS = (("down", "↓实时"), ("up", "↑实时"),
              ("total_down", "↓总量"), ("total_up", "↑总量"),
              ("n", "连接"), ("name", "进程"), ("pid", "PID"))
-SORT_X, SORT_Y, SORT_W, SORT_H, SORT_GAP = 530, 179, 74, 26, 2
+SORT_X, SORT_Y, SORT_W, SORT_H, SORT_GAP = 530, 271, 74, 26, 2
 FILTER_X = SORT_X - len(FILTER_MODES) * (FILTER_W + SORT_GAP) - 6
 BS_PUSHBUTTON = 0
 WM_CTLCOLORBTN = 0x0135
@@ -414,6 +416,69 @@ def stop_etw_collector() -> None:
     try:
         os.makedirs(os.path.dirname(ETW_STOP), exist_ok=True)
         with open(ETW_STOP, "w", encoding="utf-8") as f:
+            f.write("stop")
+    except Exception:
+        pass
+
+
+# ---------- 机器传感器采集器（独立提权进程，LibreHardwareMonitor 后端） ----------
+MACHINE_STATE = os.path.join(os.environ.get("LOCALAPPDATA", BASE),
+                             "NetSpeedLite", "machine_stats.json")
+MACHINE_STOP = os.path.join(os.environ.get("LOCALAPPDATA", BASE),
+                            "NetSpeedLite", "machine_stop.flag")
+MACHINE_COLLECTOR = os.path.join(BASE, "machine_collector.py")
+
+
+def read_machine_state():
+    """读取机器采集器状态；不存在/停用/超 5 秒返回 None，界面回退 '-'。"""
+    try:
+        with open(MACHINE_STATE, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        if not d.get("enabled"):
+            return None
+        import datetime
+        t = datetime.datetime.strptime(d["updated"], "%H:%M:%S").time()
+        now = datetime.datetime.now().time()
+        delta = abs((now.hour * 3600 + now.minute * 60 + now.second)
+                    - (t.hour * 3600 + t.minute * 60 + t.second))
+        if delta > 5:
+            return None
+        return d
+    except Exception:
+        return None
+
+
+def start_machine_collector() -> str:
+    """提权启动机器采集器（主程序已提权时不再弹 UAC）。"""
+    try:
+        try:
+            os.remove(MACHINE_STOP)
+        except Exception:
+            pass
+        if getattr(sys, "frozen", False):
+            exe = os.path.join(BASE, "NetSpeedLiteMachine.exe")
+            if not os.path.exists(exe):
+                return "缺少 NetSpeedLiteMachine.exe"
+            ret = shell32.ShellExecuteW(None, "runas", exe, "", BASE, 0)
+        else:
+            if not os.path.exists(MACHINE_COLLECTOR):
+                return "缺少 machine_collector.py"
+            pyw = sys.executable.replace("python.exe", "pythonw.exe")
+            if not os.path.exists(pyw):
+                pyw = sys.executable
+            ret = shell32.ShellExecuteW(None, "runas", pyw,
+                                        f'"{MACHINE_COLLECTOR}"', BASE, 0)
+        if int(ret) <= 32:
+            return f"启动失败，错误码 {ret}"
+        return "机器采集器已启动"
+    except Exception as e:
+        return f"{type(e).__name__}: {e}"
+
+
+def stop_machine_collector() -> None:
+    try:
+        os.makedirs(os.path.dirname(MACHINE_STOP), exist_ok=True)
+        with open(MACHINE_STOP, "w", encoding="utf-8") as f:
             f.write("stop")
     except Exception:
         pass
@@ -602,6 +667,8 @@ class App:
         self.sort_key = "down"
         self.sort_desc = True
         self.filter_mode = None    # None=全部 / "alive"=活 / "dead"=死
+        self.machine = None        # 机器采集器状态（温度/功率/负载）
+        self.machine_status = ""
         self.sort_buttons = []
         self.filter_buttons = []
         self.icon_cache = {}
@@ -660,7 +727,7 @@ class App:
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST, "NetspeedLiteBar", "NetSpeed Lite",
             WS_POPUP | WS_VISIBLE, 0, 0, BAR_W, BAR_H, None, None, hinst, None)
         self.hwnd_detail = CreateWindowExW(
-            0, "NetspeedLiteDetail", "网络活动监视器", WS_OVERLAPPEDWINDOW,
+            0, "NetspeedLiteDetail", "PulseBar · 网络与机器监视器", WS_OVERLAPPEDWINDOW,
             180, 140, DETAIL_W, DETAIL_H, None, None, hinst, None)
         if hicon:
             user32.SendMessageW(self.hwnd_detail, WM_SETICON, 0, hicon)
@@ -676,7 +743,7 @@ class App:
         # 原生 Edit：表格可选中复制；搜索框输入即时筛选（cue banner 替代外置标签）
         self.hwnd_search = CreateWindowExW(
             WS_EX_CLIENTEDGE, "Edit", "", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
-            20, 179, 336, 26, self.hwnd_detail, ctypes.c_void_p(ID_SEARCH), hinst, None)
+            20, 271, 336, 26, self.hwnd_detail, ctypes.c_void_p(ID_SEARCH), hinst, None)
         _api(uxtheme, "SetWindowTheme",
              [HWND, wintypes.LPCWSTR, wintypes.LPCWSTR], ctypes.c_long)(
                  self.hwnd_search, "", "")
@@ -687,7 +754,7 @@ class App:
             WS_EX_CLIENTEDGE, "Edit", "",
             WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL
             | WS_VSCROLL | WS_HSCROLL,
-            TABLE_X, 220, TABLE_W, 320, self.hwnd_detail, ctypes.c_void_p(ID_TABLE), hinst, None)
+            TABLE_X, 312, TABLE_W, 320, self.hwnd_detail, ctypes.c_void_p(ID_TABLE), hinst, None)
         user32.SendMessageW(self.hwnd_search, WM_SETFONT, self.fonts["search"], 1)
         user32.SendMessageW(self.hwnd_table, WM_SETFONT, self.fonts["table"], 1)
         # 排序按钮：禁用视觉样式后由 WM_CTLCOLORBTN 上深色，避免 Win10 灰按钮割裂
@@ -826,7 +893,7 @@ class App:
         self.nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
         self.nid.uCallbackMessage = WM_TRAY
         self.nid.hIcon = hicon or 0
-        self.nid.szTip = "网速监控 · 轻量版"
+        self.nid.szTip = "PulseBar · 网络 × 机器"
         shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(self.nid))
 
     # ---- 绘制 ----
@@ -836,12 +903,43 @@ class App:
     def paint_bar(self, hdc, rc):
         user32.FillRect(hdc, ctypes.byref(rc), self.brushes["bg"])
         gdi32.SetBkMode(hdc, TRANSPARENT)
+        # 左半：网络
         gdi32.SelectObject(hdc, self.fonts["bar"])
         d, u = speed_short(self.monitor.down), speed_short(self.monitor.up)
         gdi32.SetTextColor(hdc, C_GREEN)
         gdi32.TextOutW(hdc, 5, 2, f"↓{d}", len(f"↓{d}"))
         gdi32.SetTextColor(hdc, C_ORANGE)
         gdi32.TextOutW(hdc, 5, 19, f"↑{u}", len(f"↑{u}"))
+        # 分隔线
+        user32.FillRect(hdc, ctypes.byref(self._rect(NET_SPLIT, 5, NET_SPLIT + 1, BAR_H - 5)),
+                        self.brushes["line"])
+        self._bar_machine(hdc)
+
+    def _bar_machine(self, hdc):
+        """右半：机器温度/功率/负载。采集器未运行时显示 '-'，不影响网络半区。"""
+        m = (self.machine or {}).get("sensors") or {}
+
+        def fmt_t(v):
+            return "-" if v is None else f"{v:.0f}°"
+
+        def fmt_p(v):
+            return "-" if v is None or v < 0.5 else f"{v:.0f}W"
+
+        def fmt_l(v):
+            return "-" if v is None else f"{v:.0f}%"
+
+        def temp_color(v):
+            if v is None:
+                return C_TEXT
+            return C_RED if v >= 85 else (C_ORANGE if v >= 70 else C_TEXT)
+
+        gdi32.SelectObject(hdc, self.fonts["note"])
+        cpu = f"CPU {fmt_t(m.get('cpu_temp'))} {fmt_p(m.get('cpu_power'))} {fmt_l(m.get('cpu_load'))}"
+        gpu = f"GPU {fmt_t(m.get('gpu_temp'))} {fmt_p(m.get('gpu_power'))} {fmt_l(m.get('gpu_load'))}"
+        gdi32.SetTextColor(hdc, temp_color(m.get("cpu_temp")))
+        gdi32.TextOutW(hdc, NET_SPLIT + 6, 3, cpu, len(cpu))
+        gdi32.SetTextColor(hdc, temp_color(m.get("gpu_temp")))
+        gdi32.TextOutW(hdc, NET_SPLIT + 6, 19, gpu, len(gpu))
 
     def _card(self, hdc, l, t, r, b, fill=C_CARD):
         user32.FillRect(hdc, ctypes.byref(self._rect(l, t, r, b)), self.brushes["bg"])
@@ -921,8 +1019,12 @@ class App:
         m, c = self.monitor, self.conns
 
         # 标题区：左标题，右状态（ETW 运行状态比装饰性小字更有用）
-        self._text(hdc, 20, 16, "网络活动监视器", C_TEXT, "title")
-        self._text(hdc, 706, 30, c.etw_status or "ETW 未启用",
+        self._text(hdc, 20, 16, "PulseBar · 网络 × 机器", C_TEXT, "title")
+        self._text(hdc, 706, 14,
+                   self.machine_status or ("机器采集器运行中" if self.machine
+                                           else "机器传感器未启用"),
+                   C_GREEN if self.machine else C_SUB, "note")
+        self._text(hdc, 706, 34, c.etw_status or "ETW 未启用",
                    C_GREEN if c.etw else C_SUB, "note")
         user32.FillRect(hdc, ctypes.byref(self._rect(20, 58, 1060, 60)), self.brushes["line"])
 
@@ -953,12 +1055,44 @@ class App:
             self._text(hdc, x + 14, 88, label, C_SUB, "note")
             self._text(hdc, x + 14, 114, value, color, "num" if i < 2 else "head")
 
+        # 第二排：机器卡（温度/功率/负载/内存）。采集器未运行显示 '-'。
+        m2 = (self.machine or {}).get("sensors") or {}
+
+        def ft(v):
+            return "-" if v is None else f"{v:.0f}°"
+
+        def fp(v):
+            return "-" if v is None or v < 0.5 else f"{v:.0f}W"
+
+        def fl(v):
+            return "-" if v is None else f"{v:.0f}%"
+
+        cpu_t, gpu_t = m2.get("cpu_temp"), m2.get("gpu_temp")
+        ram_used, ram_load = m2.get("ram_used"), m2.get("ram_load")
+        ram_txt = ("-" if ram_used is None
+                   else f"{ram_used:.1f} GB" + (f" · {ram_load:.0f}%" if ram_load is not None else ""))
+        machine_cards = [
+            ("CPU 温度 / 功率", f"{ft(cpu_t)} / {fp(m2.get('cpu_power'))}",
+             C_RED if (cpu_t or 0) >= 85 else (C_ORANGE if (cpu_t or 0) >= 70 else C_TEXT), "green"),
+            ("GPU 温度 / 功率", f"{ft(gpu_t)} / {fp(m2.get('gpu_power'))}",
+             C_RED if (gpu_t or 0) >= 85 else (C_ORANGE if (gpu_t or 0) >= 70 else C_TEXT), "orange"),
+            ("负载 CPU / GPU", f"{fl(m2.get('cpu_load'))} / {fl(m2.get('gpu_load'))}", C_TEXT, "blue"),
+            ("内存", ram_txt, C_TEXT, "purple"),
+        ]
+        for i, (label, value, color, bar_key) in enumerate(machine_cards):
+            x = 20 + i * 264
+            self._card(hdc, x, 172, x + 248, 264)
+            user32.FillRect(hdc, ctypes.byref(self._rect(x, 172, x + 248, 175)),
+                            self.brushes[bar_key])
+            self._text(hdc, x + 14, 188, label, C_SUB, "note")
+            self._text(hdc, x + 14, 214, value, color, "num" if i < 2 else "head")
+
         # 搜索行：cue banner 在框内提示，排序按钮右缘与表格对齐
-        user32.FillRect(hdc, ctypes.byref(self._rect(20, 552, 1060, 553)), self.brushes["line"])
-        self._text(hdc, 20, 561,
+        user32.FillRect(hdc, ctypes.byref(self._rect(20, 644, 1060, 645)), self.brushes["line"])
+        self._text(hdc, 20, 653,
                    f"连接 {c.total_conn} · 进程 {c.total_pid} · 刷新 {float(self.cfg.get('interval', 1.0)):g}s · 更新 {m.updated}",
                    C_SUB, "note")
-        user32.FillRect(hdc, ctypes.byref(self._rect(40, 220, 41, 540)),
+        user32.FillRect(hdc, ctypes.byref(self._rect(40, 312, 41, 632)),
                         self.brushes["line"])
         self.paint_icons(hdc)
 
@@ -1142,6 +1276,9 @@ class App:
     def quit(self):
         if self.nid:
             shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(self.nid))
+        # 正常退出时停掉两个采集器，不留孤儿提权进程
+        stop_etw_collector()
+        stop_machine_collector()
         for font in self.fonts.values():
             DeleteObject(font)
         for brush in self.brushes.values():
@@ -1243,6 +1380,7 @@ class App:
 
     def refresh(self):
         self.monitor.sample()
+        self.machine = read_machine_state()
         if self.visible_detail:
             self.conns.sample()
             self.update_table()
@@ -1255,12 +1393,15 @@ class App:
             user32.InvalidateRect(self.hwnd_detail, None, True)
 
     def _auto_start_etw(self):
-        """每次启动自动拉起提权采集器：先停旧实例，再弹一次 UAC。"""
+        """每次启动自动拉起两个提权采集器：先停旧实例，再弹一次 UAC。
+        主程序自提权后此处不再触发第二次 UAC。"""
         def worker():
             try:
                 stop_etw_collector()
+                stop_machine_collector()
                 time.sleep(1.5)
                 self.conns.etw_status = start_etw_collector()
+                self.machine_status = start_machine_collector()
             except Exception as e:
                 self.conns.etw_status = f"ETW 自动启动失败: {type(e).__name__}"
         threading.Thread(target=worker, daemon=True).start()
