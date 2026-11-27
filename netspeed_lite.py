@@ -5,6 +5,8 @@
 - 采样：psutil 字节差值；连接聚合只在详情面板可见时执行（省内存/CPU）。
 - 详情：GDI 卡片式布局，显示实时/峰值/累计、按 PID 聚合的连接与公网标记。
   说明：Windows 用户态拿不到每 PID 网络字节，显示的是连接级活动。
+- 视觉：B+ 混搭（Grid 专业信息密度骨架 + 标题渐变饰条 + 温度四档色阶），
+  工具行按钮 owner-draw 四态，任务栏框分区悬停。
 """
 from __future__ import annotations
 
@@ -53,6 +55,10 @@ class RECT(ctypes.Structure):
                 ("right", wintypes.LONG), ("bottom", wintypes.LONG)]
 
 
+class SIZE(ctypes.Structure):
+    _fields_ = [("cx", wintypes.LONG), ("cy", wintypes.LONG)]
+
+
 class PAINTSTRUCT(ctypes.Structure):
     _fields_ = [("hdc", HDC), ("fErase", wintypes.BOOL), ("rcPaint", RECT),
                 ("fRestore", wintypes.BOOL), ("fIncUpdate", wintypes.BOOL),
@@ -94,12 +100,42 @@ class APPBARDATA(ctypes.Structure):
                 ("rc", RECT), ("lParam", LPARAM)]
 
 
+class TRIVERTEX(ctypes.Structure):
+    _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG),
+                ("Red", wintypes.USHORT), ("Green", wintypes.USHORT),
+                ("Blue", wintypes.USHORT), ("Alpha", wintypes.USHORT)]
+
+
+class GRADIENT_RECT(ctypes.Structure):
+    _fields_ = [("UpperLeft", wintypes.ULONG), ("LowerRight", wintypes.ULONG)]
+
+
+class TRACKMOUSEEVENT(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("dwFlags", wintypes.DWORD),
+                ("hwndTrack", HWND), ("dwHoverTime", wintypes.DWORD)]
+
+
+class SCROLLINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.UINT), ("fMask", wintypes.UINT),
+                ("nMin", ctypes.c_int), ("nMax", ctypes.c_int),
+                ("nPage", wintypes.UINT), ("nPos", ctypes.c_int),
+                ("nTrackPos", ctypes.c_int)]
+
+
+class DRAWITEMSTRUCT(ctypes.Structure):
+    _fields_ = [("CtlType", wintypes.UINT), ("CtlID", wintypes.UINT),
+                ("itemID", wintypes.UINT), ("itemAction", wintypes.UINT),
+                ("itemState", wintypes.UINT), ("hwndItem", HWND),
+                ("hDC", HDC), ("rcItem", RECT), ("itemData", ctypes.c_size_t)]
+
+
 # ---------- DLL ----------
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
 shell32 = ctypes.WinDLL("shell32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 uxtheme = ctypes.WinDLL("uxtheme")
+msimg32 = ctypes.WinDLL("msimg32")
 
 
 def _api(dll, name, argtypes, restype=None):
@@ -181,6 +217,32 @@ _api(gdi32, "TextOutW", [HDC, ctypes.c_int, ctypes.c_int, wintypes.LPCWSTR, ctyp
 _api(gdi32, "RoundRect", [HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
                           ctypes.c_int, ctypes.c_int], wintypes.BOOL)
 CreateFontW = _api(gdi32, "CreateFontW", [ctypes.c_int] * 13 + [wintypes.LPCWSTR], HFONT)
+GetTextExtentPoint32W = _api(gdi32, "GetTextExtentPoint32W",
+                             [HDC, wintypes.LPCWSTR, ctypes.c_int, ctypes.POINTER(SIZE)],
+                             wintypes.BOOL)
+CreatePen = _api(gdi32, "CreatePen", [ctypes.c_int, ctypes.c_int, wintypes.DWORD], HPEN)
+Polygon = _api(gdi32, "Polygon", [HDC, ctypes.POINTER(POINT), ctypes.c_int], wintypes.BOOL)
+GetStockObject = _api(gdi32, "GetStockObject", [ctypes.c_int], ctypes.c_void_p)
+GradientFill = _api(msimg32, "GradientFill",
+                    [HDC, ctypes.POINTER(TRIVERTEX), wintypes.ULONG,
+                     ctypes.POINTER(GRADIENT_RECT), wintypes.ULONG, wintypes.DWORD],
+                    wintypes.BOOL)
+TrackMouseEvent = _api(user32, "TrackMouseEvent", [ctypes.POINTER(TRACKMOUSEEVENT)], wintypes.BOOL)
+SetCursor = _api(user32, "SetCursor", [HICON], HICON)
+GetKeyState = _api(user32, "GetKeyState", [ctypes.c_int], ctypes.c_short)
+SetFocus = _api(user32, "SetFocus", [HWND], HWND)
+SetScrollInfo = _api(user32, "SetScrollInfo",
+                     [HWND, ctypes.c_int, ctypes.POINTER(SCROLLINFO), wintypes.BOOL],
+                     ctypes.c_int)
+OpenClipboard = _api(user32, "OpenClipboard", [HWND], wintypes.BOOL)
+EmptyClipboard = _api(user32, "EmptyClipboard", [])
+CloseClipboard = _api(user32, "CloseClipboard", [])
+SetClipboardData = _api(user32, "SetClipboardData", [wintypes.UINT, ctypes.c_void_p], ctypes.c_void_p)
+GlobalAlloc = _api(kernel32, "GlobalAlloc", [wintypes.UINT, ctypes.c_size_t], ctypes.c_void_p)
+GlobalLock = _api(kernel32, "GlobalLock", [ctypes.c_void_p], ctypes.c_void_p)
+GlobalUnlock = _api(kernel32, "GlobalUnlock", [ctypes.c_void_p], wintypes.BOOL)
+GlobalFree = _api(kernel32, "GlobalFree", [ctypes.c_void_p], ctypes.c_void_p)
+GetCurrentThreadId = _api(kernel32, "GetCurrentThreadId", [], wintypes.DWORD)
 
 
 # ---------- 进程图标（表格左侧栏） ----------
@@ -218,6 +280,17 @@ WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE = 0x0201, 0x0202, 0x0200
 WM_LBUTTONDBLCLK, WM_RBUTTONUP = 0x0203, 0x0205
 WM_SETICON, WM_USER = 0x0080, 0x0400
 WM_TRAY = WM_USER + 1
+WM_DRAWITEM, WM_MOUSELEAVE, WM_MOUSEWHEEL, WM_KEYDOWN = 0x002B, 0x02A3, 0x020A, 0x0100
+MK_CONTROL, VK_ESCAPE, VK_CONTROL = 0x0008, 0x1B, 0x11
+IDC_HAND = 32649
+TME_LEAVE = 0x0002
+SB_VERT = 1
+SB_LINEUP, SB_LINEDOWN, SB_PAGEUP, SB_PAGEDOWN = 0, 1, 2, 3
+SB_THUMBTRACK, SB_TOP, SB_BOTTOM = 5, 6, 7
+SIF_RANGE, SIF_POS, SIF_PAGE = 0x0001, 0x0002, 0x0004
+CF_UNICODETEXT, GMEM_MOVEABLE = 13, 2
+GRADIENT_FILL_RECT_H = 0
+NULL_PEN, PS_SOLID = 8, 0
 
 WS_POPUP, WS_OVERLAPPEDWINDOW, WS_VISIBLE = 0x80000000, 0x00CF0000, 0x10000000
 WS_CHILD, WS_CLIPSIBLINGS = 0x40000000, 0x04000000
@@ -237,23 +310,55 @@ SWP_NOSIZE, SWP_NOMOVE, SWP_NOZORDER = 0x0001, 0x0002, 0x0004
 SWP_NOACTIVATE, SWP_SHOWWINDOW = 0x0010, 0x0040
 TRANSPARENT = 1
 
-# COLORREF = 0x00BBGGRR
-C_BG = 0x29221E        # #1E2229
-C_CARD = 0x362D27      # #272D36
-C_CARD2 = 0x403830     # #303840
-C_GREEN = 0xA0D65B     # #5BD6A0
-C_ORANGE = 0x23A6F5    # #F5A623
-C_TEXT = 0xF5EDD8      # #E8EDF5
-C_SUB = 0xA6948A       # #8A94A6
-C_LINE = 0x4A4238      # #38424A
-C_BLUE = 0xF0B05A      # #5AB0F0
-C_PURPLE = 0xC89A6E    # #6E9AC8
-C_RED = 0x5050FF       # #FF5050 温度过热提示
+# COLORREF = 0x00BBGGRR —— B+ 色板
+C_BG = 0x261F1B        # #1B1F26 BG_WIN
+C_CARD = 0x312822      # #222831 CARD
+C_CARD2 = 0x2D2520     # #20252D ZEBRA（表格斑马纹）
+C_STROKE = 0x3E342C    # #2C343E STROKE
+C_GROUP = 0x50453A     # #3A4550 GROUP
+C_TEXT = 0xEEE6DF      # #DFE6EE TEXT
+C_SUB = 0xB0A197       # #97A1B0 SEC
+C_FAINT = 0x87796E     # #6E7987 FAINT
+C_ACCENT = 0xB88D5C    # #5C8DB8 ACCENT
+C_SEL = 0x6B5233       # #33526B SEL_BG
+C_GREEN = 0x97CF6F     # #6FCF97 GRN
+C_ORANGE = 0x58A4E0    # #E0A458 ORG
+C_BLUE = 0xDCA86E      # #6EA8DC BLU
+C_PURPLE = 0xC48F9A    # #9A8FC4 PUR
+C_RED = 0x5D5DE8       # #E85D5D RED
+C_YELLOW = 0x48C0E0    # #E0C048 温度黄档
+C_LINE = C_STROKE      # 兼容旧引用：分隔线统一 STROKE
 
 BAR_W, BAR_H = 216, 36
 NET_SPLIT = 88         # 状态框左半网络 / 右半机器的分隔线 x
 DETAIL_W, DETAIL_H = 1080, 712
-TABLE_X, TABLE_W = 42, 1008   # 左侧 22px 留给进程图标栏
+TABLE_X, TABLE_W = 20, 1040   # 自绘表格区（图标并入行内，不再留图标栏）
+HEADER_H, ROW_H = 16, 20      # 表头高度 / 数据行高
+
+# 自绘表格列定义：(表头, 宽, 对齐 "l"/"r", 数据键)
+NET_COLS = (
+    ("PID", 44, "r", "pid"),
+    ("进程", 168, "l", "name"),
+    ("↓实时", 92, "r", "down"),
+    ("↑实时", 92, "r", "up"),
+    ("↓总量", 92, "r", "tdown"),
+    ("↑总量", 92, "r", "tup"),
+    ("连接", 44, "r", "n"),
+    ("Δ", 40, "r", "delta"),
+    ("标记", 80, "l", "flags"),
+    ("主要远端", 296, "l", "ep"),
+)
+MACH_COLS = (
+    ("PID", 44, "r", "pid"),
+    ("进程", 304, "l", "name"),
+    ("内存", 92, "r", "mem"),
+    ("占比", 60, "r", "mem_pct"),
+    ("CPU%", 60, "r", "cpu"),
+    ("磁盘读", 110, "r", "rate_r"),
+    ("磁盘写", 110, "r", "rate_w"),
+    ("累计读", 130, "r", "io_rd"),
+    ("累计写", 130, "r", "io_wr"),
+)
 
 # 原生 Edit 控件：表格可选中复制，搜索框实时筛选
 ES_MULTILINE, ES_READONLY, ES_AUTOVSCROLL = 0x0004, 0x0800, 0x0040
@@ -264,21 +369,30 @@ WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC = 0x0133, 0x0138
 EM_SETBKCOLOR = 0x0442
 EM_GETFIRSTVISIBLELINE, EM_SETSEL, EM_SCROLLCARET = 0x00CE, 0x00B1, 0x00B7
 EM_LINEINDEX, EM_GETSEL, EM_GETLINECOUNT = 0x00BB, 0x00B0, 0x00BA
+EM_SETCUEBANNER = 0x1501
 WM_VSCROLL, SB_THUMBPOSITION = 0x0115, 4
-ID_SEARCH, ID_TABLE = 100, 101
+ID_SEARCH = 100
 
-ID_DETAIL, ID_EXIT, ID_ETW, ID_RESET = 1, 2, 3, 4
+ID_DETAIL, ID_DETAIL2, ID_EXIT, ID_ETW, ID_RESET = 1, 5, 2, 3, 4
 ID_INTERVAL_BASE = 10
 ID_SORT_BASE = 200
 ID_FILTER_BASE = 220
-FILTER_MODES = ((None, "全部"), ("alive", "活"), ("dead", "死"))
+FILTER_MODES = ((None, "全部"), ("alive", "活跃"), ("dead", "已退出"))
 FILTER_W = 54
-SORT_KEYS = (("down", "↓实时"), ("up", "↑实时"),
-             ("total_down", "↓总量"), ("total_up", "↑总量"),
-             ("n", "连接"), ("name", "进程"), ("pid", "PID"))
-SORT_X, SORT_Y, SORT_W, SORT_H, SORT_GAP = 530, 271, 74, 26, 2
-FILTER_X = SORT_X - len(FILTER_MODES) * (FILTER_W + SORT_GAP) - 6
-BS_PUSHBUTTON = 0
+NET_SORT_KEYS = (("down", "↓实时"), ("up", "↑实时"),
+                 ("total_down", "↓总量"), ("total_up", "↑总量"),
+                 ("n", "连接"), ("name", "进程"), ("pid", "PID"))
+MACH_SORT_KEYS = (("mem", "内存"), ("mem_pct", "占比"), ("cpu", "CPU%"),
+                  ("rate_r", "磁盘读"), ("rate_w", "磁盘写"),
+                  ("name", "进程"), ("pid", "PID"))
+SORT_X, SORT_W, SORT_H, SORT_GAP = 562, 66, 26, 6    # 组内间距 6：7 键缩窄至 66
+FILTER_SEP_X = 549                                    # 筛选组 | 排序组 1px 竖线
+ROW_NET, ROW_MACH = 184, 271          # 搜索/排序按钮行 y：网络窗去掉机器卡后上移
+TABLE_Y_NET, TABLE_H_NET = 224, 408   # 网络窗表格随之加高
+TABLE_Y_MACH, TABLE_H_MACH = 312, 320
+# 组间 12 + 分隔线 1 + 组间 12 = 25
+FILTER_X = SORT_X - 25 - len(FILTER_MODES) * (FILTER_W + SORT_GAP)
+BS_OWNERDRAW = 0x0000000B
 WM_CTLCOLORBTN = 0x0135
 
 # ETW 采集器通信（独立提权进程写状态文件）
@@ -287,6 +401,45 @@ ETW_STOP = os.path.join(os.environ.get("LOCALAPPDATA", BASE), "NetSpeedLite", "e
 ETW_COLLECTOR = os.path.join(BASE, "etw_collector.py")
 ETW_RESET = os.path.join(os.environ.get("LOCALAPPDATA", BASE), "NetSpeedLite", "etw_reset.flag")
 INTERVALS = (0.5, 1.0, 2.0, 5.0)
+
+# 卡片脚注（FAINT 10px 一行，按 label 匹配）
+CARD_FOOTNOTES = {
+    "实时下载": "下行实时速率",
+    "实时上传": "上行实时速率",
+    "峰值 D / U": "本次运行以来峰值",
+    "CPU 温度 / 功率": "封装温度 · 封装功耗",
+    "GPU 温度 / 功率": "显卡温度 · 板卡功耗",
+    "负载 CPU / GPU": "实时利用率",
+    "内存 已用 / 总": "物理内存占用",
+    "进程总数": "当前活跃进程",
+    "进程内存合计": "Working Set 合计",
+    "磁盘读合计": "全系统读速率",
+    "磁盘写合计": "全系统写速率",
+}
+
+
+def _card_foot(label: str) -> str:
+    if label.startswith("累计"):
+        return "跨重启连续累计"
+    return CARD_FOOTNOTES.get(label, "")
+
+
+def temp_color4(v):
+    """温度四档色阶：<60 TEXT、60–70 黄、70–85 ORG、≥85 RED。"""
+    if v is None:
+        return C_TEXT
+    if v >= 85:
+        return C_RED
+    if v >= 70:
+        return C_ORANGE
+    if v >= 60:
+        return C_YELLOW
+    return C_TEXT
+
+
+def _c565(r, g, b):
+    """GradientFill 顶点色：COLORREF 16bit 分量 565 格式。"""
+    return (r >> 3) << 11, (g >> 2) << 5, b >> 3
 
 
 # ---------- 工具函数 ----------
@@ -313,20 +466,6 @@ def speed_short(bps: float) -> str:
     return f"{value:.2f}M" if value < 10 else f"{value:.1f}M"
 
 
-def fit(text: str, width: int) -> str:
-    """按显示宽度截断/补空格；CJK 占 2 列，避免中文把列挤歪。"""
-    s = str(text)
-    w = 0
-    out = []
-    for ch in s:
-        cw = 2 if ord(ch) > 0x2E80 else 1
-        if w + cw > width:
-            break
-        out.append(ch)
-        w += cw
-    return "".join(out) + " " * (width - w)
-
-
 def format_bytes(total: int) -> str:
     value = float(max(0, int(total)))
     for unit in ("B", "KB", "MB", "GB", "TB"):
@@ -334,6 +473,26 @@ def format_bytes(total: int) -> str:
             return f"{value:.0f} B" if unit == "B" else f"{value:.2f} {unit}"
         value /= 1024
     return f"{value:.2f} TB"
+
+
+def fmt_rate_c(bps: float) -> str:
+    """自绘表格用合并单位格："12.3 MB/s"；≥1000 进位保留 1 位小数、<1000 整数。"""
+    value = max(0.0, float(bps))
+    for unit in ("B/s", "KB/s", "MB/s", "GB/s", "TB/s"):
+        if value < 1000 or unit == "TB/s":
+            return f"{value:.0f} {unit}" if unit == "B/s" else f"{value:.1f} {unit}"
+        value /= 1000
+    return f"{value:.1f} TB/s"
+
+
+def fmt_bytes_c(total) -> str:
+    """自绘表格用紧凑字节量："512.4 MB"；≥1000 进位保留 1 位小数、<1000 整数。"""
+    value = float(max(0, int(total)))
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if value < 1000 or unit == "TB":
+            return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1000
+    return f"{value:.1f} TB"
 
 
 def load_config() -> dict:
@@ -414,9 +573,10 @@ def start_etw_collector() -> str:
 
 def stop_etw_collector() -> None:
     try:
-        os.makedirs(os.path.dirname(ETW_STOP), exist_ok=True)
-        with open(ETW_STOP, "w", encoding="utf-8") as f:
-            f.write("stop")
+        try:
+            os.remove(ETW_STOP)
+        except Exception:
+            pass
     except Exception:
         pass
 
@@ -542,7 +702,7 @@ class ConnWatcher:
         self.first = True
         self.total_conn = self.total_pid = 0
         self.prev_counts = {}   # pid -> 上次连接数，用于算 Δ连接
-        self.alive = {}         # pid -> bool 活死缓存，供"活/死"筛选
+        self.alive = {}         # pid -> bool 活死缓存，供"活跃/已退出"筛选
         self.alive_ts = {}      # pid -> 上次检查时间戳（30 秒内不重查）
         self.etw = None         # 提权采集器的状态（按需刷新）
         self.etw_status = "未启用（托盘菜单可开启）"
@@ -655,33 +815,98 @@ class ConnWatcher:
         self.first = False
 
 
+class ProcSampler:
+    """机器详情：每进程 内存 / CPU% / 磁盘 IO。
+    采样只在后台线程跑（一轮约 0.4~1.3s，绝不能占 UI 线程），
+    UI 每 tick 只读 self.rows 现成快照。"""
+
+    def __init__(self):
+        self.rows = []
+        self.mem_total = 0.0
+        self.nproc = 0
+        self.updated = ""
+        self._prev_io = {}   # pid -> (mono_t, read_bytes, write_bytes)
+
+    def sample(self):
+        now = time.monotonic()
+        rows = []
+        mem_total = 0.0
+        phys_total = psutil.virtual_memory().total or 1
+        # 只查 4 个必需属性；memory_percent 自己算（省 300 次 OpenProcess）
+        attrs = ("pid", "name", "memory_info", "cpu_percent")
+        for p in psutil.process_iter(attrs=attrs, ad_value=None):
+            info = p.info
+            if (info.get("name") or "") == "System Idle Process":
+                continue   # 空闲进程的 CPU% 是空闲时间累计，无意义且会霸榜
+            mi = info.get("memory_info")
+            mem = mi.rss if mi else 0
+            mem_total += mem or 0
+            try:
+                io = p.io_counters()
+                rd, wr = io.read_bytes, io.write_bytes
+            except Exception:
+                rd = wr = None
+            if rd is not None:
+                prev = self._prev_io.get(info["pid"])
+                if prev and now > prev[0]:
+                    dt = max(0.1, now - prev[0])
+                    rate_r = max(0, rd - prev[1]) / dt
+                    rate_w = max(0, wr - prev[2]) / dt
+                else:
+                    rate_r = rate_w = 0.0
+                self._prev_io[info["pid"]] = (now, rd, wr)
+            else:
+                rate_r = rate_w = None
+            rows.append({
+                "pid": info["pid"],
+                "name": info.get("name") or f"pid {info['pid']}",
+                "mem": mem or 0,
+                "mem_pct": (mem / phys_total * 100.0) if mem else None,
+                "cpu": info.get("cpu_percent"),
+                "io_rd": rd, "io_wr": wr,
+                "rate_r": rate_r, "rate_w": rate_w,
+            })
+        self.rows = rows
+        self.mem_total = mem_total
+        self.nproc = len(rows)
+        self.updated = time.strftime("%H:%M:%S")
+
+
 # ---------- 应用 ----------
 class App:
     def __init__(self):
         self.cfg = load_config()
         self.monitor = SpeedMonitor(self.cfg.get("nic"))
         self.conns = ConnWatcher()
-        self.hwnd_bar = self.hwnd_detail = None
-        self.hwnd_search = self.hwnd_table = None
-        self.search_text = ""
-        self.sort_key = "down"
-        self.sort_desc = True
-        self.filter_mode = None    # None=全部 / "alive"=活 / "dead"=死
+        self.hwnd_bar = None
+        self.panes = {}        # "net" / "machine" -> 详情面板状态
+        self.win2pane = {}     # 详情窗口 hwnd -> pane
+        self.ctl2pane = {}     # 子控件 hwnd -> pane（搜索框/按钮分发用）
         self.machine = None        # 机器采集器状态（温度/功率/负载）
         self.machine_status = ""
-        self.sort_buttons = []
-        self.filter_buttons = []
+        self.proc = ProcSampler()
+        self._proc_wake = threading.Event()   # 唤醒后台采样线程
+        self._proc_stop = threading.Event()   # 退出时停线程
         self.icon_cache = {}
-        self.icon_rows = []
         self.icon_default = None
         self.tray_hwnd = None
         self.embedded = False
-        self.visible_detail = False
         self.dragging = False
         self.drag_pt = POINT()
         self.nid = None
         self.fonts = {}
         self.brushes = {}
+        self.pens = {}
+        self.main_tid = 0
+        # owner-draw 按钮四态（normal/hover/down + 选中由 pane 数据决定）
+        self.btn_meta = {}     # 按钮 hwnd -> (pane_kind, "sort"/"filter", index)
+        self.btn_state = {}    # 按钮 hwnd -> "normal"/"hover"/"down"
+        self.hover_btn = None
+        self._btn_proc_ref = None
+        self._btn_oldprocs = {}
+        self.bar_hover = None  # 任务栏框悬停半区："net"/"machine"/None
+        self.hand_cursor = None
+        self._charw_val = None   # Consolas 字符宽缓存
         self._wndproc_ref = None
 
     # ---- 窗口创建 ----
@@ -706,17 +931,26 @@ class App:
             hicon = user32.LoadImageW(None, IDI_APPLICATION, IMAGE_ICON, 0, 0, 0)
 
         self.fonts["bar"] = self._font(14, 700, "Microsoft YaHei UI")
-        self.fonts["title"] = self._font(21, 700, "Microsoft YaHei UI")
-        self.fonts["num"] = self._font(24, 700, "Segoe UI")
-        self.fonts["head"] = self._font(13, 700, "Microsoft YaHei UI")
-        self.fonts["row"] = self._font(13, 400, "Microsoft YaHei UI")
+        self.fonts["title"] = self._font(15, 700, "Microsoft YaHei UI")
+        self.fonts["num15"] = self._font(15, 700, "Consolas")     # 卡片数值右对齐
         self.fonts["note"] = self._font(12, 400, "Microsoft YaHei UI")
+        self.fonts["tiny"] = self._font(10, 400, "Microsoft YaHei UI")   # 卡片脚注
+        self.fonts["thead"] = self._font(9, 600, "Microsoft YaHei UI")   # 表头
+        self.fonts["empty"] = self._font(14, 400, "Microsoft YaHei UI")  # 空态主文案
+        self.fonts["row"] = self._font(13, 400, "Microsoft YaHei UI")
         self.fonts["table"] = self._font(13, 400, "Consolas")
         self.fonts["search"] = self._font(13, 400, "Microsoft YaHei UI")
         for key, color in (("bg", C_BG), ("card", C_CARD), ("card2", C_CARD2),
-                           ("line", C_LINE), ("green", C_GREEN),
-                           ("orange", C_ORANGE), ("blue", C_BLUE), ("purple", C_PURPLE)):
+                           ("stroke", C_STROKE), ("group", C_GROUP), ("sel", C_SEL),
+                           ("accent", C_ACCENT), ("line", C_LINE), ("green", C_GREEN),
+                           ("orange", C_ORANGE), ("blue", C_BLUE), ("purple", C_PURPLE),
+                           ("text", C_TEXT)):
             self.brushes[key] = CreateSolidBrush(color)
+        self.pens = {"stroke": CreatePen(PS_SOLID, 1, C_STROKE),
+                     "text": CreatePen(PS_SOLID, 1, C_TEXT),
+                     "null": GetStockObject(NULL_PEN)}
+        self.hand_cursor = user32.LoadCursorW(None, ctypes.c_void_p(IDC_HAND))
+        self.main_tid = GetCurrentThreadId()
 
         proc = WNDPROC(self.wndproc)
         self._wndproc_ref = proc
@@ -726,74 +960,14 @@ class App:
         self.hwnd_bar = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST, "NetspeedLiteBar", "NetSpeed Lite",
             WS_POPUP | WS_VISIBLE, 0, 0, BAR_W, BAR_H, None, None, hinst, None)
-        self.hwnd_detail = CreateWindowExW(
-            0, "NetspeedLiteDetail", "PulseBar · 网络与机器监视器", WS_OVERLAPPEDWINDOW,
-            180, 140, DETAIL_W, DETAIL_H, None, None, hinst, None)
-        if hicon:
-            user32.SendMessageW(self.hwnd_detail, WM_SETICON, 0, hicon)
-        # Win10 19041+ 深色标题栏，避免白色标题栏与深色内容割裂
-        try:
-            dwm = ctypes.WinDLL("dwmapi")
-            dwm.DwmSetWindowAttribute.argtypes = [HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
-            dark = ctypes.c_int(1)
-            dwm.DwmSetWindowAttribute(self.hwnd_detail, 20, ctypes.byref(dark), 4)
-        except Exception:
-            pass
 
-        # 原生 Edit：表格可选中复制；搜索框输入即时筛选（cue banner 替代外置标签）
-        self.hwnd_search = CreateWindowExW(
-            WS_EX_CLIENTEDGE, "Edit", "", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
-            20, 271, 336, 26, self.hwnd_detail, ctypes.c_void_p(ID_SEARCH), hinst, None)
-        _api(uxtheme, "SetWindowTheme",
-             [HWND, wintypes.LPCWSTR, wintypes.LPCWSTR], ctypes.c_long)(
-                 self.hwnd_search, "", "")
-        EM_SETCUEBANNER = 0x1501
-        cue = ctypes.cast(ctypes.c_wchar_p("搜索进程名 / PID / IP"), ctypes.c_void_p).value or 0
-        user32.SendMessageW(self.hwnd_search, EM_SETCUEBANNER, 1, cue)
-        self.hwnd_table = CreateWindowExW(
-            WS_EX_CLIENTEDGE, "Edit", "",
-            WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL
-            | WS_VSCROLL | WS_HSCROLL,
-            TABLE_X, 312, TABLE_W, 320, self.hwnd_detail, ctypes.c_void_p(ID_TABLE), hinst, None)
-        user32.SendMessageW(self.hwnd_search, WM_SETFONT, self.fonts["search"], 1)
-        user32.SendMessageW(self.hwnd_table, WM_SETFONT, self.fonts["table"], 1)
-        # 排序按钮：禁用视觉样式后由 WM_CTLCOLORBTN 上深色，避免 Win10 灰按钮割裂
-        for i, (_key, label) in enumerate(SORT_KEYS):
-            btn = CreateWindowExW(
-                0, "Button", label, WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                SORT_X + i * (SORT_W + SORT_GAP), SORT_Y, SORT_W, SORT_H,
-                self.hwnd_detail, ctypes.c_void_p(ID_SORT_BASE + i), hinst, None)
-            user32.SendMessageW(btn, WM_SETFONT, self.fonts["note"], 1)
-            _api(uxtheme, "SetWindowTheme",
-                 [HWND, wintypes.LPCWSTR, wintypes.LPCWSTR], ctypes.c_long)(btn, "", "")
-            self.sort_buttons.append(btn)
-        # 活/死筛选按钮：插在搜索框与排序按钮之间的空档
-        for i, (mode, label) in enumerate(FILTER_MODES):
-            btn = CreateWindowExW(
-                0, "Button", label, WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-                FILTER_X + i * (FILTER_W + SORT_GAP), SORT_Y, FILTER_W, SORT_H,
-                self.hwnd_detail, ctypes.c_void_p(ID_FILTER_BASE + i), hinst, None)
-            user32.SendMessageW(btn, WM_SETFONT, self.fonts["note"], 1)
-            _api(uxtheme, "SetWindowTheme",
-                 [HWND, wintypes.LPCWSTR, wintypes.LPCWSTR], ctypes.c_long)(btn, "", "")
-            self.filter_buttons.append(btn)
-        self.update_sort_buttons()
-        # Win10 视觉样式下 Edit 忽略 WM_CTLCOLOREDIT 的背景色，禁主题后才吃深色画刷。
-        _api(uxtheme, "SetWindowTheme",
-             [HWND, wintypes.LPCWSTR, wintypes.LPCWSTR], ctypes.c_long)(
-                 self.hwnd_search, "", "")
-        # 只读表格用 EM_SETBKCOLOR；可编辑搜索框只靠 WM_CTLCOLOREDIT 返回画刷，
-        # 否则 EM_SETBKCOLOR 的白色优先级更高，会覆盖深色主题。
-        user32.SendMessageW(self.hwnd_table, EM_SETBKCOLOR, 0, C_BG)
-        # 子类化表格：滚动时立刻重绘图标列，否则图标要等下一次 1s 刷新才对齐
-        # 回调对象必须保存在实例上：临时对象被 ctypes 回收后，消息一到就跳进已释放内存
-        self._table_proc_ref = WNDPROC(self._table_proc)
-        self._table_oldproc = SetWindowLongPtrW(
-            self.hwnd_table, GWL_WNDPROC, self._table_proc_ref)
-        user32.InvalidateRect(self.hwnd_search, None, True)
-        user32.UpdateWindow(self.hwnd_search)
         self.icon_default = self._default_icon()
-        self.update_table()
+        # owner-draw 按钮回调只建一次，全部按钮共用
+        self._btn_proc_ref = WNDPROC(self._btn_proc)
+        self._create_detail("net", "PulseBar · 网络监视器", 180, 140, hicon)
+        self._create_detail("machine", "PulseBar · 机器监视器", 240, 190, hicon)
+        # 机器进程采样放后台线程：一轮 0.4~1.3s，绝不能占 UI 线程
+        threading.Thread(target=self._proc_worker, daemon=True).start()
 
         # 托盘图标必须在 attach_bar 之前注册：窗口还是顶层时 Shell_NotifyIconW
         # 是 15ms 级快调用；先 SetParent 进 Shell_TrayWnd 再注册会触发 Explorer
@@ -807,6 +981,93 @@ class App:
         self.monitor.sample()
         user32.SetTimer(self.hwnd_bar, 1, int(float(self.cfg.get("interval", 1.0)) * 1000), None)
         user32.ShowWindow(self.hwnd_bar, SW_SHOW)
+
+    def _create_detail(self, kind, title, x, y, hicon):
+        """创建一个详情窗口（net=网络 / machine=机器），控件布局按 kind 微调。"""
+        hinst = kernel32.GetModuleHandleW(None)
+        pane = {"kind": kind, "hwnd": None, "search": None,
+                "search_text": "",
+                "sort_key": "down" if kind == "net" else "mem",
+                "sort_desc": True, "filter_mode": None,
+                "sort_buttons": [], "filter_buttons": [],
+                "rows_view": [], "scroll": 0, "sel": set(), "hover_row": -1,
+                "status_left": "", "sampling": False,
+                "visible": False}
+        hwnd = CreateWindowExW(
+            0, "NetspeedLiteDetail", title, WS_OVERLAPPEDWINDOW | WS_VSCROLL,
+            x, y, DETAIL_W, DETAIL_H, None, None, hinst, None)
+        pane["hwnd"] = hwnd
+        if hicon:
+            user32.SendMessageW(hwnd, WM_SETICON, 0, hicon)
+        # Win10 19041+ 深色标题栏
+        try:
+            dwm = ctypes.WinDLL("dwmapi")
+            dwm.DwmSetWindowAttribute.argtypes = [HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+            dark = ctypes.c_int(1)
+            dwm.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), 4)
+        except Exception:
+            pass
+
+        row_y = ROW_NET if kind == "net" else ROW_MACH
+        pane["search"] = CreateWindowExW(
+            WS_EX_CLIENTEDGE, "Edit", "", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+            20, row_y, 336, 26, hwnd, ctypes.c_void_p(ID_SEARCH), hinst, None)
+        _api(uxtheme, "SetWindowTheme",
+             [HWND, wintypes.LPCWSTR, wintypes.LPCWSTR], ctypes.c_long)(
+                 pane["search"], "", "")
+        cue_text = "搜索进程名 / PID / IP" if kind == "net" else "搜索进程名 / PID"
+        cue = ctypes.cast(ctypes.c_wchar_p(cue_text), ctypes.c_void_p).value or 0
+        user32.SendMessageW(pane["search"], EM_SETCUEBANNER, 1, cue)
+        user32.SendMessageW(pane["search"], WM_SETFONT, self.fonts["search"], 1)
+
+        # 排序按钮：BS_OWNERDRAW，四态由父窗口 WM_DRAWITEM 绘制
+        keys = NET_SORT_KEYS if kind == "net" else MACH_SORT_KEYS
+        for i, (_key, label) in enumerate(keys):
+            btn = CreateWindowExW(
+                0, "Button", label, WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+                SORT_X + i * (SORT_W + SORT_GAP), row_y, SORT_W, SORT_H,
+                hwnd, ctypes.c_void_p(ID_SORT_BASE + i), hinst, None)
+            self.btn_meta[btn] = (kind, "sort", i)
+            self._btn_oldprocs[btn] = SetWindowLongPtrW(
+                btn, GWL_WNDPROC, self._btn_proc_ref)
+            pane["sort_buttons"].append(btn)
+            self.ctl2pane[btn] = kind
+        # 活/死筛选只对网络详情有意义：机器表里的进程都是活的
+        if kind == "net":
+            for i, (mode, label) in enumerate(FILTER_MODES):
+                btn = CreateWindowExW(
+                    0, "Button", label, WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+                    FILTER_X + i * (FILTER_W + SORT_GAP), row_y, FILTER_W, SORT_H,
+                    hwnd, ctypes.c_void_p(ID_FILTER_BASE + i), hinst, None)
+                self.btn_meta[btn] = (kind, "filter", i)
+                self._btn_oldprocs[btn] = SetWindowLongPtrW(
+                    btn, GWL_WNDPROC, self._btn_proc_ref)
+                pane["filter_buttons"].append(btn)
+                self.ctl2pane[btn] = kind
+        self.refresh_buttons(pane)
+        user32.InvalidateRect(pane["search"], None, True)
+        user32.UpdateWindow(pane["search"])
+        self.ctl2pane[pane["search"]] = kind
+        self.win2pane[hwnd] = pane
+        self.panes[kind] = pane
+        if kind == "net":
+            self.update_net_table(pane)
+        else:
+            self.update_machine_table(pane)
+
+    def _proc_worker(self):
+        """机器进程采样后台线程：只算数据不碰 UI，快照由 UI tick 读取。"""
+        while not self._proc_stop.is_set():
+            mach = self.panes.get("machine")
+            if mach and mach["visible"]:
+                try:
+                    self.proc.sample()          # 0.4~1.3s，在后台无所谓
+                except Exception:
+                    pass
+                self._proc_wake.wait(2.0)       # 每 2 秒一轮（窗口可见时）
+            else:
+                self._proc_wake.wait(1.0)       # 不可见时低频轮询可见性
+            self._proc_wake.clear()
 
     def attach_bar(self) -> bool:
         """把状态框挂进 Explorer 任务栏；跨进程 SetParent，坐标相对父窗口。"""
@@ -902,6 +1163,13 @@ class App:
 
     def paint_bar(self, hdc, rc):
         user32.FillRect(hdc, ctypes.byref(rc), self.brushes["bg"])
+        # 分区悬停：半区底色 CARD
+        if self.bar_hover == "net":
+            user32.FillRect(hdc, ctypes.byref(self._rect(0, 0, NET_SPLIT, BAR_H)),
+                            self.brushes["card"])
+        elif self.bar_hover == "machine":
+            user32.FillRect(hdc, ctypes.byref(self._rect(NET_SPLIT + 1, 0, BAR_W, BAR_H)),
+                            self.brushes["card"])
         gdi32.SetBkMode(hdc, TRANSPARENT)
         # 左半：网络
         gdi32.SelectObject(hdc, self.fonts["bar"])
@@ -928,29 +1196,34 @@ class App:
         def fmt_l(v):
             return "-" if v is None else f"{v:.0f}%"
 
-        def temp_color(v):
-            if v is None:
-                return C_TEXT
-            return C_RED if v >= 85 else (C_ORANGE if v >= 70 else C_TEXT)
-
         gdi32.SelectObject(hdc, self.fonts["note"])
         cpu = f"CPU {fmt_t(m.get('cpu_temp'))} {fmt_p(m.get('cpu_power'))} {fmt_l(m.get('cpu_load'))}"
         gpu = f"GPU {fmt_t(m.get('gpu_temp'))} {fmt_p(m.get('gpu_power'))} {fmt_l(m.get('gpu_load'))}"
-        gdi32.SetTextColor(hdc, temp_color(m.get("cpu_temp")))
+        gdi32.SetTextColor(hdc, temp_color4(m.get("cpu_temp")))
         gdi32.TextOutW(hdc, NET_SPLIT + 6, 3, cpu, len(cpu))
-        gdi32.SetTextColor(hdc, temp_color(m.get("gpu_temp")))
+        gdi32.SetTextColor(hdc, temp_color4(m.get("gpu_temp")))
         gdi32.TextOutW(hdc, NET_SPLIT + 6, 19, gpu, len(gpu))
-
-    def _card(self, hdc, l, t, r, b, fill=C_CARD):
-        user32.FillRect(hdc, ctypes.byref(self._rect(l, t, r, b)), self.brushes["bg"])
-        old = gdi32.SelectObject(hdc, self.brushes["card"])
-        gdi32.RoundRect(hdc, l, t, r, b, 10, 10)
-        gdi32.SelectObject(hdc, old)
 
     def _text(self, hdc, x, y, text, color, font):
         gdi32.SetTextColor(hdc, color)
         gdi32.SelectObject(hdc, self.fonts[font])
         gdi32.TextOutW(hdc, x, y, text, len(text))
+
+    def _accent_bar(self, hdc, x, y):
+        """标题饰条：40×3px，青#4FC8E8→紫#7A6CF0 水平渐变（msimg32）。"""
+        c1 = _c565(0x4F, 0xC8, 0xE8)
+        c2 = _c565(0x7A, 0x6C, 0xF0)
+        verts = (TRIVERTEX * 2)(
+            TRIVERTEX(x, y, c1[0], c1[1], c1[2], 0),
+            TRIVERTEX(x + 40, y + 3, c2[0], c2[1], c2[2], 0))
+        mesh = GRADIENT_RECT(0, 1)
+        try:
+            ok = GradientFill(hdc, verts, 2, ctypes.byref(mesh), 1, GRADIENT_FILL_RECT_H)
+        except Exception:
+            ok = False
+        if not ok:
+            user32.FillRect(hdc, ctypes.byref(self._rect(x, y, x + 40, y + 3)),
+                            self.brushes["accent"])
 
     def _default_icon(self):
         fi = SHFILEINFOW()
@@ -979,56 +1252,95 @@ class App:
         self.icon_cache[key] = hicon
         return hicon
 
-    def paint_icons(self, hdc):
-        """表格左侧 22px 图标栏：坐标全部由 Edit 自身度量换算，不猜字体行高。"""
-        if not self.hwnd_table or not self.icon_rows:
+    def _btn_proc(self, hwnd, msg, wp, lp):
+        """owner-draw 按钮子类化：维护 hover/down 状态，绘制交给父窗口 WM_DRAWITEM。"""
+        if msg == WM_MOUSEMOVE:
+            if self.btn_state.get(hwnd, "normal") != "down":
+                if self.btn_state.get(hwnd, "normal") != "hover":
+                    self.btn_state[hwnd] = "hover"
+                    self.hover_btn = hwnd
+                    user32.InvalidateRect(hwnd, None, False)
+            tme = TRACKMOUSEEVENT(ctypes.sizeof(TRACKMOUSEEVENT), TME_LEAVE, hwnd, 0)
+            TrackMouseEvent(ctypes.byref(tme))
+        elif msg == WM_MOUSELEAVE:
+            if self.btn_state.get(hwnd, "normal") == "hover":
+                self.btn_state[hwnd] = "normal"
+                if self.hover_btn == hwnd:
+                    self.hover_btn = None
+                user32.InvalidateRect(hwnd, None, False)
+            return 0
+        elif msg == WM_LBUTTONDOWN:
+            self.btn_state[hwnd] = "down"
+            user32.InvalidateRect(hwnd, None, False)
+        elif msg == WM_LBUTTONUP:
+            self.btn_state[hwnd] = "hover"
+            user32.InvalidateRect(hwnd, None, False)
+        old = self._btn_oldprocs.get(hwnd)
+        if not old:
+            return DefWindowProcW(hwnd, msg, wp, lp)
+        return CallWindowProcW(old, hwnd, msg, wp, lp)
+
+    def _draw_button(self, dis):
+        """owner-draw 按钮四态：默认 CARD/SEC 无边框；hover STROKE/TEXT 圆角；
+        按下 GROUP；选中实心 SEL_BG。排序项右侧 7×5 实心三角。"""
+        hwnd = dis.hwndItem
+        meta = self.btn_meta.get(hwnd)
+        if not meta:
             return
-        first = user32.SendMessageW(self.hwnd_table, EM_GETFIRSTVISIBLELINE, 0, 0)
-        i0 = user32.SendMessageW(self.hwnd_table, EM_LINEINDEX, first, 0)
-        i1 = user32.SendMessageW(self.hwnd_table, EM_LINEINDEX, first + 1, 0)
-        p0 = user32.SendMessageW(self.hwnd_table, EM_POSFROMCHAR, i0, 0)
-        p1 = user32.SendMessageW(self.hwnd_table, EM_POSFROMCHAR, i1, 0)
-        y0 = ctypes.c_short((p0 >> 16) & 0xFFFF).value
-        y1 = ctypes.c_short((p1 >> 16) & 0xFFFF).value
-        line_h = y1 - y0 if y1 > y0 else 16
-        pt = POINT(0, 0)
-        user32.MapWindowPoints(self.hwnd_table, self.hwnd_detail,
-                               ctypes.byref(pt), 1)
-        rc = RECT()
-        user32.GetClientRect(self.hwnd_table, ctypes.byref(rc))
-        base_y = pt.y + y0
-        bottom = pt.y + rc.bottom
-        for i, hicon in enumerate(self.icon_rows):
-            if not hicon or i < first:
-                continue
-            y = base_y + (i - first) * line_h
-            if y < pt.y or y + 16 > bottom:
-                continue
-            DrawIconEx(hdc, 22, y, hicon, 16, 16, 0, None, DI_NORMAL)
-
-    def _table_proc(self, hwnd, msg, wp, lp):
-        # 滚动消息一到就重绘整个详情窗口，图标列与文本行立即对齐
-        if msg in (WM_VSCROLL, 0x020A, 0x020E):   # VSCROLL / MOUSEWHEEL / MOUSEHWHEEL
-            if self.hwnd_detail:
-                user32.InvalidateRect(self.hwnd_detail, None, False)
-        return CallWindowProcW(self._table_oldproc, hwnd, msg, wp, lp)
-
-    def paint_detail(self, hdc, rc):
-        user32.FillRect(hdc, ctypes.byref(rc), self.brushes["bg"])
+        kind, role, i = meta
+        pane = self.panes[kind]
+        if role == "sort":
+            keys = NET_SORT_KEYS if kind == "net" else MACH_SORT_KEYS
+            label = keys[i][1]
+            selected = keys[i][0] == pane["sort_key"]
+            arrow_desc = pane["sort_desc"] if selected else None
+        else:
+            mode, label = FILTER_MODES[i]
+            selected = pane["filter_mode"] == mode
+            arrow_desc = None
+        state = self.btn_state.get(hwnd, "normal")
+        rc = dis.rcItem
+        l, t, r, b = rc.left, rc.top, rc.right, rc.bottom
+        hdc = dis.hDC
+        if state == "down":
+            fill, txt, pen = "group", C_TEXT, "null"
+        elif selected:
+            fill, txt, pen = "sel", C_TEXT, "null"
+        elif state == "hover":
+            fill, txt, pen = "stroke", C_TEXT, "stroke"
+        else:
+            fill, txt, pen = "card", C_SUB, "null"
+        old_pen = gdi32.SelectObject(hdc, self.pens[pen])
+        old_brush = gdi32.SelectObject(hdc, self.brushes[fill])
+        gdi32.RoundRect(hdc, l, t, r, b, 8, 8)
+        gdi32.SelectObject(hdc, old_pen)
+        gdi32.SelectObject(hdc, old_brush)
+        # 文本居中；排序项右侧留出 4px 间隙 + 7px 三角
         gdi32.SetBkMode(hdc, TRANSPARENT)
+        gdi32.SelectObject(hdc, self.fonts["note"])
+        gdi32.SetTextColor(hdc, txt)
+        sz = SIZE()
+        GetTextExtentPoint32W(hdc, label, len(label), ctypes.byref(sz))
+        aw = 11 if arrow_desc is not None else 0
+        x0 = l + ((r - l) - sz.cx - aw) // 2
+        ty = t + ((b - t) - sz.cy) // 2
+        gdi32.TextOutW(hdc, x0, ty, label, len(label))
+        if arrow_desc is not None:
+            ax = x0 + sz.cx + 4
+            ay = t + ((b - t) - 5) // 2
+            if arrow_desc:   # 降序朝下
+                pts = (POINT * 3)(POINT(ax, ay), POINT(ax + 6, ay), POINT(ax + 3, ay + 4))
+            else:            # 升序朝上
+                pts = (POINT * 3)(POINT(ax, ay + 4), POINT(ax + 6, ay + 4), POINT(ax + 3, ay))
+            p0 = gdi32.SelectObject(hdc, self.pens["null"])
+            b0 = gdi32.SelectObject(hdc, self.brushes["text"])
+            gdi32.Polygon(hdc, pts, 3)
+            gdi32.SelectObject(hdc, p0)
+            gdi32.SelectObject(hdc, b0)
+
+    def _net_cards(self):
+        """网络四张卡的数据。"""
         m, c = self.monitor, self.conns
-
-        # 标题区：左标题，右状态（ETW 运行状态比装饰性小字更有用）
-        self._text(hdc, 20, 16, "PulseBar · 网络 × 机器", C_TEXT, "title")
-        self._text(hdc, 706, 14,
-                   self.machine_status or ("机器采集器运行中" if self.machine
-                                           else "机器传感器未启用"),
-                   C_GREEN if self.machine else C_SUB, "note")
-        self._text(hdc, 706, 34, c.etw_status or "ETW 未启用",
-                   C_GREEN if c.etw else C_SUB, "note")
-        user32.FillRect(hdc, ctypes.byref(self._rect(20, 58, 1060, 60)), self.brushes["line"])
-
-        # 四张指标卡：等宽 248 / 间距 16 / 顶条四色统一
         etw = getattr(c, "etw", None) or {}
         if etw:
             et = etw.get("totals", {})
@@ -1041,21 +1353,15 @@ class App:
         else:
             total_value = f"{format_bytes(m.total_down)} / {format_bytes(m.total_up)}"
             total_label = "累计 D/U · 本次运行"
-        cards = [
-            ("实时下载", format_speed(m.down), C_GREEN, "green"),
-            ("实时上传", format_speed(m.up), C_ORANGE, "orange"),
+        return [
+            ("实时下载", format_speed(m.down), C_TEXT, "green"),
+            ("实时上传", format_speed(m.up), C_TEXT, "orange"),
             ("峰值 D / U", f"{speed_short(m.peak_down)} / {speed_short(m.peak_up)}", C_TEXT, "blue"),
             (total_label, total_value, C_TEXT, "purple"),
         ]
-        for i, (label, value, color, bar_key) in enumerate(cards):
-            x = 20 + i * 264
-            self._card(hdc, x, 72, x + 248, 164)
-            user32.FillRect(hdc, ctypes.byref(self._rect(x, 72, x + 248, 75)),
-                            self.brushes[bar_key])
-            self._text(hdc, x + 14, 88, label, C_SUB, "note")
-            self._text(hdc, x + 14, 114, value, color, "num" if i < 2 else "head")
 
-        # 第二排：机器卡（温度/功率/负载/内存）。采集器未运行显示 '-'。
+    def _machine_sensor_cards(self):
+        """机器传感器四张卡：温度/功率/负载/内存。采集器未运行显示 '-'。"""
         m2 = (self.machine or {}).get("sensors") or {}
 
         def ft(v):
@@ -1069,113 +1375,474 @@ class App:
 
         cpu_t, gpu_t = m2.get("cpu_temp"), m2.get("gpu_temp")
         ram_used, ram_load = m2.get("ram_used"), m2.get("ram_load")
+        ram_total = (ram_used / (ram_load / 100.0)
+                     if ram_used is not None and ram_load else None)
         ram_txt = ("-" if ram_used is None
-                   else f"{ram_used:.1f} GB" + (f" · {ram_load:.0f}%" if ram_load is not None else ""))
-        machine_cards = [
+                   else f"{ram_used:.1f} GB" + (f" / {ram_total:.1f} GB · {ram_load:.0f}%" if ram_total else ""))
+        return [
             ("CPU 温度 / 功率", f"{ft(cpu_t)} / {fp(m2.get('cpu_power'))}",
-             C_RED if (cpu_t or 0) >= 85 else (C_ORANGE if (cpu_t or 0) >= 70 else C_TEXT), "green"),
+             temp_color4(cpu_t), "green"),
             ("GPU 温度 / 功率", f"{ft(gpu_t)} / {fp(m2.get('gpu_power'))}",
-             C_RED if (gpu_t or 0) >= 85 else (C_ORANGE if (gpu_t or 0) >= 70 else C_TEXT), "orange"),
+             temp_color4(gpu_t), "orange"),
             ("负载 CPU / GPU", f"{fl(m2.get('cpu_load'))} / {fl(m2.get('gpu_load'))}", C_TEXT, "blue"),
-            ("内存", ram_txt, C_TEXT, "purple"),
+            ("内存 已用 / 总", ram_txt, C_TEXT, "purple"),
         ]
-        for i, (label, value, color, bar_key) in enumerate(machine_cards):
+
+    def _machine_proc_cards(self):
+        """机器窗第二排卡：下方进程表的汇总视图。"""
+        p = self.proc
+        rate_r = sum(r["rate_r"] for r in p.rows if r.get("rate_r") is not None)
+        rate_w = sum(r["rate_w"] for r in p.rows if r.get("rate_w") is not None)
+        return [
+            ("进程总数", str(p.nproc), C_TEXT, "green"),
+            ("进程内存合计", format_bytes(p.mem_total), C_TEXT, "orange"),
+            ("磁盘读合计", format_speed(rate_r) if p.rows else "-", C_TEXT, "blue"),
+            ("磁盘写合计", format_speed(rate_w) if p.rows else "-", C_TEXT, "purple"),
+        ]
+
+    def _paint_cards(self, hdc, cards, top):
+        """一排四张 64px 紧凑卡：单基线行（label 左 / value 右）+ 脚注，
+        顶部 2px 满宽语义色线，圆角 4。"""
+        for i, (label, value, color, bar_key) in enumerate(cards):
             x = 20 + i * 264
-            self._card(hdc, x, 172, x + 248, 264)
-            user32.FillRect(hdc, ctypes.byref(self._rect(x, 172, x + 248, 175)),
+            l, r, b = x, x + 248, top + 64
+            old_pen = gdi32.SelectObject(hdc, self.pens["null"])
+            old_brush = gdi32.SelectObject(hdc, self.brushes["card"])
+            gdi32.RoundRect(hdc, l, top, r, b, 8, 8)
+            gdi32.SelectObject(hdc, old_pen)
+            gdi32.SelectObject(hdc, old_brush)
+            user32.FillRect(hdc, ctypes.byref(self._rect(l, top, r, top + 2)),
                             self.brushes[bar_key])
-            self._text(hdc, x + 14, 188, label, C_SUB, "note")
-            self._text(hdc, x + 14, 214, value, color, "num" if i < 2 else "head")
+            self._text(hdc, l + 12, top + 8, label, C_SUB, "note")
+            gdi32.SelectObject(hdc, self.fonts["num15"])
+            gdi32.SetTextColor(hdc, color)
+            sz = SIZE()
+            GetTextExtentPoint32W(hdc, value, len(value), ctypes.byref(sz))
+            gdi32.TextOutW(hdc, r - 12 - sz.cx, top + 24, value, len(value))
+            foot = _card_foot(label)
+            if foot:
+                self._text(hdc, l + 12, top + 46, foot, C_FAINT, "tiny")
 
-        # 搜索行：cue banner 在框内提示，排序按钮右缘与表格对齐
+    def _status_left(self, pane):
+        """状态行左端：选中冻结 > 采集中 > 常规。"""
+        if pane["sel"]:
+            return f"已暂停刷新 · 选中 {len(pane['sel'])} 行", C_ORANGE
+        if pane.get("sampling"):
+            return "正在采集系统数据…", C_ORANGE
+        return pane.get("status_left") or "", C_SUB
+
+    def _status_right(self, pane):
+        up = self.monitor.updated if pane["kind"] == "net" else (self.proc.updated or "--:--:--")
+        return f"更新于 {up} · 刷新 {float(self.cfg.get('interval', 1.0)):g}s"
+
+    def _status_row(self, hdc, pane):
+        """表格下方状态行：左右两段。"""
         user32.FillRect(hdc, ctypes.byref(self._rect(20, 644, 1060, 645)), self.brushes["line"])
-        self._text(hdc, 20, 653,
-                   f"连接 {c.total_conn} · 进程 {c.total_pid} · 刷新 {float(self.cfg.get('interval', 1.0)):g}s · 更新 {m.updated}",
-                   C_SUB, "note")
-        user32.FillRect(hdc, ctypes.byref(self._rect(40, 312, 41, 632)),
-                        self.brushes["line"])
-        self.paint_icons(hdc)
+        left, lcolor = self._status_left(pane)
+        self._text(hdc, 20, 653, left, lcolor, "note")
+        right = self._status_right(pane)
+        gdi32.SelectObject(hdc, self.fonts["note"])
+        sz = SIZE()
+        GetTextExtentPoint32W(hdc, right, len(right), ctypes.byref(sz))
+        gdi32.SetTextColor(hdc, C_SUB)
+        gdi32.TextOutW(hdc, 1060 - sz.cx, 653, right, len(right))
 
-    def update_sort_buttons(self):
-        for i, (key, label) in enumerate(SORT_KEYS):
-            mark = ("▼" if self.sort_desc else "▲") if key == self.sort_key else ""
-            user32.SetWindowTextW(self.sort_buttons[i], label + mark)
-        for i, (mode, label) in enumerate(FILTER_MODES):
-            mark = " ●" if self.filter_mode == mode else ""
-            user32.SetWindowTextW(self.filter_buttons[i], label + mark)
+    def paint_net_detail(self, hdc, rc, pane):
+        user32.FillRect(hdc, ctypes.byref(rc), self.brushes["bg"])
+        gdi32.SetBkMode(hdc, TRANSPARENT)
+        c = self.conns
 
-    def update_table(self):
-        """生成表格文本到原生 Edit 控件；刷新前后保持滚动位置不跳顶。"""
-        if not self.hwnd_table:
+        self._text(hdc, 20, 16, "PulseBar · 网络监视器", C_TEXT, "title")
+        self._accent_bar(hdc, 20, 36)
+        self._text(hdc, 706, 14, c.etw_status or "ETW 未启用", C_SUB, "note")
+        user32.FillRect(hdc, ctypes.byref(self._rect(20, 58, 1060, 60)), self.brushes["line"])
+
+        self._paint_cards(hdc, self._net_cards(), 72)
+
+        # 工具行分组：筛选组 | 排序组之间 1px 竖线，上下各留 6px
+        user32.FillRect(hdc, ctypes.byref(self._rect(FILTER_SEP_X, ROW_NET + 6,
+                                                     FILTER_SEP_X + 1, ROW_NET + SORT_H - 6)),
+                        self.brushes["stroke"])
+
+        self._status_row(hdc, pane)
+        self._draw_table(hdc, pane, NET_COLS)
+
+    def paint_machine_detail(self, hdc, rc, pane):
+        user32.FillRect(hdc, ctypes.byref(rc), self.brushes["bg"])
+        gdi32.SetBkMode(hdc, TRANSPARENT)
+        p = self.proc
+
+        status = self.machine_status or ("机器采集器运行中" if self.machine
+                                         else "机器传感器未启用")
+        self._text(hdc, 20, 16, "PulseBar · 机器监视器", C_TEXT, "title")
+        self._accent_bar(hdc, 20, 36)
+        self._text(hdc, 706, 14, status, C_SUB, "note")
+        user32.FillRect(hdc, ctypes.byref(self._rect(20, 58, 1060, 60)), self.brushes["line"])
+
+        # 第一排：传感器（温度/功率/负载/内存）
+        self._paint_cards(hdc, self._machine_sensor_cards(), 72)
+        # 第二排：下方进程表的汇总
+        self._paint_cards(hdc, self._machine_proc_cards(), 172)
+
+        self._status_row(hdc, pane)
+        self._draw_table(hdc, pane, MACH_COLS)
+
+    def refresh_buttons(self, pane):
+        """owner-draw 按钮无可设文本：排序/筛选状态变化后失效重绘即可。"""
+        for h in pane["sort_buttons"] + pane["filter_buttons"]:
+            user32.InvalidateRect(h, None, False)
+
+    # ---- 自绘表格 ----
+    def _table_geom(self, pane):
+        if pane["kind"] == "net":
+            return TABLE_Y_NET, TABLE_H_NET
+        return TABLE_Y_MACH, TABLE_H_MACH
+
+    def _vis_rows(self, pane):
+        ty, th = self._table_geom(pane)
+        return max(1, (th - HEADER_H - 1) // ROW_H)
+
+    def _clamp_scroll(self, pane):
+        """刷新数据后保持滚动位置（clamp 到新范围）并同步滚动条。"""
+        rows = pane["rows_view"]
+        maxs = max(0, len(rows) - self._vis_rows(pane))
+        if pane["scroll"] > maxs:
+            pane["scroll"] = maxs
+        if pane["scroll"] < 0:
+            pane["scroll"] = 0
+        si = SCROLLINFO(ctypes.sizeof(SCROLLINFO),
+                        SIF_RANGE | SIF_POS | SIF_PAGE,
+                        0, max(0, len(rows) - 1), self._vis_rows(pane), pane["scroll"], 0)
+        SetScrollInfo(pane["hwnd"], SB_VERT, ctypes.byref(si), True)
+
+    def _charw(self, hdc):
+        """Consolas 等宽字符宽（浮点，右对齐按 charCount×charW 计算）。"""
+        if not self._charw_val:
+            old = gdi32.SelectObject(hdc, self.fonts["table"])
+            sz = SIZE()
+            GetTextExtentPoint32W(hdc, "0000", 4, ctypes.byref(sz))
+            gdi32.SelectObject(hdc, old)
+            self._charw_val = max(1.0, sz.cx / 4.0)
+        return self._charw_val
+
+    def _fit_text(self, hdc, text, maxw):
+        """超宽截尾 '…'（按实际显示宽度测量，CJK 安全）。"""
+        text = str(text)
+        if maxw <= 4:
+            return ""
+        sz = SIZE()
+        GetTextExtentPoint32W(hdc, text, len(text), ctypes.byref(sz))
+        if sz.cx <= maxw:
+            return text
+        GetTextExtentPoint32W(hdc, "…", 1, ctypes.byref(sz))
+        ellw = sz.cx
+        lo, hi = 0, len(text)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            GetTextExtentPoint32W(hdc, text[:mid], mid, ctypes.byref(sz))
+            if sz.cx + ellw <= maxw:
+                lo = mid
+            else:
+                hi = mid - 1
+        return text[:lo] + "…"
+
+    def _cell(self, key, r):
+        """单元格文本（与自绘一致，供绘制与复制共用）。"""
+        if key == "pid":
+            return str(r["pid"])
+        if key in ("down", "up"):
+            if not getattr(self.conns, "etw", None):
+                return "-"
+            return fmt_rate_c(r.get(key, 0))
+        if key in ("tdown", "tup"):
+            if not getattr(self.conns, "etw", None):
+                return "-"
+            return fmt_bytes_c(r.get("total_down" if key == "tdown" else "total_up", 0))
+        if key == "n":
+            return str(r["n"])
+        if key == "delta":
+            d = r.get("delta", 0)
+            return f"+{d}" if d > 0 else (str(d) if d < 0 else "·")
+        if key == "flags":
+            flags = []
+            if not r.get("alive", True):
+                flags.append("DEAD")
+            if r.get("ext"):
+                flags.append("EXT")
+            if r.get("new"):
+                flags.append("NEW")
+            return " ".join(flags)
+        if key == "mem":
+            return fmt_bytes_c(r.get("mem", 0))
+        if key == "mem_pct":
+            v = r.get("mem_pct")
+            if v is None:
+                return "-"
+            return f"{v:.1f}%" if v < 10 else f"{v:.0f}%"
+        if key == "cpu":
+            v = r.get("cpu")
+            if v is None:
+                return "-"
+            return f"{v:.1f}" if v < 10 else f"{v:.0f}"
+        if key in ("rate_r", "rate_w"):
+            v = r.get(key)
+            return "-" if v is None else fmt_rate_c(v)
+        if key in ("io_rd", "io_wr"):
+            v = r.get(key)
+            return "-" if v is None else fmt_bytes_c(v)
+        return ""
+
+    def _cell_color(self, key, r):
+        if key == "delta":
+            d = r.get("delta", 0)
+            return C_GREEN if d > 0 else (C_RED if d < 0 else C_FAINT)
+        if key in ("mem_pct", "cpu"):
+            v = r.get(key)
+            if v is None:
+                return C_SUB
+            return C_RED if v >= 85 else (C_ORANGE if v >= 50 else C_SUB)
+        return C_TEXT
+
+    def _dead_boundary(self, pane):
+        """静默分组：已退出行 ≥3 且成连续块（不与活跃行交错）返回 (边界行号, 条数)。"""
+        if pane["kind"] != "net":
+            return None
+        rows = pane["rows_view"]
+        dead = [i for i, r in enumerate(rows) if not r.get("alive", True)]
+        if len(dead) < 3 or dead[0] == 0:
+            return None
+        if dead[-1] - dead[0] + 1 != len(dead):
+            return None   # 交错，该帧不画
+        return dead[0], len(dead)
+
+    def _draw_cell(self, hdc, pane, r, key, cl, cr, y, q):
+        if key == "name":
+            hicon = self.get_proc_icon(r["pid"], r["name"])
+            if hicon:
+                DrawIconEx(hdc, cl + 2, y + 2, hicon, 16, 16, 0, None, DI_NORMAL)
+            gdi32.SelectObject(hdc, self.fonts["table"])
+            text = self._fit_text(hdc, str(r["name"]), cr - cl - 26)
+            if q and q in text.lower():
+                # 搜索命中高亮：三段绘制，命中段 BLU（按实测宽度定位，CJK 安全）
+                i = text.lower().find(q)
+                pre, hit, post = text[:i], text[i:i + len(q)], text[i + len(q):]
+                x = cl + 22
+                for seg, color in ((pre, C_TEXT), (hit, C_BLUE), (post, C_TEXT)):
+                    if seg:
+                        gdi32.SetTextColor(hdc, color)
+                        gdi32.TextOutW(hdc, x, y + 3, seg, len(seg))
+                        sz = SIZE()
+                        GetTextExtentPoint32W(hdc, seg, len(seg), ctypes.byref(sz))
+                        x += sz.cx
+            else:
+                gdi32.SetTextColor(hdc, C_TEXT)
+                gdi32.TextOutW(hdc, cl + 22, y + 3, text, len(text))
             return
-        # 0) 用户正在选中文本时不动控件，否则 Ctrl+C 复制会被每秒刷新打断
-        sel_s, sel_e = wintypes.DWORD(), wintypes.DWORD()
-        user32.SendMessageW(self.hwnd_table, EM_GETSEL,
-                            ctypes.addressof(sel_s), ctypes.addressof(sel_e))
-        if sel_e.value > sel_s.value:
+        if key == "ep":
+            gdi32.SelectObject(hdc, self.fonts["table"])
+            gdi32.SetTextColor(hdc, C_SUB)
+            text = self._fit_text(hdc, str(r.get("ep", "-")), cr - cl - 8)
+            gdi32.TextOutW(hdc, cl, y + 3, text, len(text))
             return
-        # 1) 保存当前首可见行——这是用户"划到最下"后能停住的关键
-        first_line = user32.SendMessageW(self.hwnd_table, EM_GETFIRSTVISIBLELINE, 0, 0)
-        q = self.search_text.strip().lower()
+        text = self._cell(key, r)
+        color = self._cell_color(key, r)
+        gdi32.SelectObject(hdc, self.fonts["table"])
+        gdi32.SetTextColor(hdc, color)
+        x = int(cr - 8 - len(text) * self._charw(hdc))
+        gdi32.TextOutW(hdc, x, y + 3, text, len(text))
+
+    def _draw_empty(self, hdc, pane, tx, tw, rows_top, rows_h):
+        """空态：采样中 / 搜索无结果，居中两行提示。"""
+        q = pane["search_text"].strip()
+        if pane.get("sampling"):
+            main = "正在采样" + "." * (1 + int(time.time() * 1.5) % 3)
+            sub = "窗口已弹出，数据就绪后自动刷新"
+        elif q:
+            main = f'无匹配 "{q}"'
+            sub = "试试更短的关键词，或点击「全部」清除筛选"
+        else:
+            return
+        cy = rows_top + max(0, rows_h // 2 - 20)
+        gdi32.SelectObject(hdc, self.fonts["empty"])
+        sz = SIZE()
+        GetTextExtentPoint32W(hdc, main, len(main), ctypes.byref(sz))
+        gdi32.SetTextColor(hdc, C_TEXT)
+        gdi32.TextOutW(hdc, tx + (tw - sz.cx) // 2, cy, main, len(main))
+        gdi32.SelectObject(hdc, self.fonts["note"])
+        GetTextExtentPoint32W(hdc, sub, len(sub), ctypes.byref(sz))
+        gdi32.SetTextColor(hdc, C_SUB)
+        gdi32.TextOutW(hdc, tx + (tw - sz.cx) // 2, cy + 24, sub, len(sub))
+
+    def _draw_table(self, hdc, pane, cols):
+        """自绘表格：表头 + 斑马纹行 + 图标列 + hover/选中底色 + 静默分组线。"""
+        tx, tw = TABLE_X, TABLE_W
+        ty, th = self._table_geom(pane)
+        rows = pane["rows_view"]
+        vis = self._vis_rows(pane)
+        # 表头：9px FAINT 灰字，底线下 1px GROUP
+        gdi32.SelectObject(hdc, self.fonts["thead"])
+        gdi32.SetTextColor(hdc, C_FAINT)
+        x = tx
+        for label, w, align, _key in cols:
+            if align == "r":
+                sz = SIZE()
+                GetTextExtentPoint32W(hdc, label, len(label), ctypes.byref(sz))
+                gdi32.TextOutW(hdc, x + w - 8 - sz.cx, ty + 2, label, len(label))
+            else:
+                gdi32.TextOutW(hdc, x, ty + 2, label, len(label))
+            x += w
+        user32.FillRect(hdc, ctypes.byref(self._rect(tx, ty + HEADER_H, tx + tw, ty + HEADER_H + 1)),
+                        self.brushes["group"])
+        rows_top = ty + HEADER_H + 1
+        if not rows:
+            self._draw_empty(hdc, pane, tx, tw, rows_top, th - HEADER_H - 1)
+            return
+        gdi32.SelectObject(hdc, self.fonts["table"])
+        q = pane["search_text"].strip().lower()
+        boundary = self._dead_boundary(pane)
+        start = pane["scroll"]
+        for vi in range(min(vis, len(rows) - start)):
+            ri = start + vi
+            y = rows_top + vi * ROW_H
+            r = rows[ri]
+            # 行底色：选中 > hover > 斑马纹
+            if ri in pane["sel"]:
+                user32.FillRect(hdc, ctypes.byref(self._rect(tx, y, tx + tw, y + ROW_H)),
+                                self.brushes["sel"])
+            elif ri == pane["hover_row"]:
+                user32.FillRect(hdc, ctypes.byref(self._rect(tx, y, tx + tw, y + ROW_H)),
+                                self.brushes["stroke"])
+            elif vi & 1:
+                user32.FillRect(hdc, ctypes.byref(self._rect(tx, y, tx + tw, y + ROW_H)),
+                                self.brushes["card2"])
+            # 静默分组线：活跃块与已退出块的边界
+            if boundary is not None and ri == boundary[0]:
+                user32.FillRect(hdc, ctypes.byref(self._rect(tx, y, tx + tw, y + 1)),
+                                self.brushes["group"])
+                tag = f"— 已退出进程 · {boundary[1]} 条 —"
+                gdi32.SelectObject(hdc, self.fonts["note"])
+                sz = SIZE()
+                GetTextExtentPoint32W(hdc, tag, len(tag), ctypes.byref(sz))
+                user32.FillRect(hdc, ctypes.byref(self._rect(tx + 4, y - 17, tx + 12 + sz.cx,
+                                                             y)),
+                                self.brushes["bg"])
+                gdi32.SetTextColor(hdc, C_SUB)
+                gdi32.TextOutW(hdc, tx + 8, y - 15, tag, len(tag))
+                gdi32.SelectObject(hdc, self.fonts["table"])
+            # 单元格
+            x = tx
+            for _label, w, _align, key in cols:
+                self._draw_cell(hdc, pane, r, key, x, x + w, y, q)
+                x += w
+
+    def _hit_row(self, pane, y):
+        """客户区 y -> 绝对行号（不可见/越界返回 -1）。"""
+        ty, th = self._table_geom(pane)
+        rows_top = ty + HEADER_H + 1
+        vi = (y - rows_top) // ROW_H
+        if vi < 0 or vi >= self._vis_rows(pane):
+            return -1
+        ri = pane["scroll"] + vi
+        if ri >= len(pane["rows_view"]):
+            return -1
+        return ri
+
+    def _row_rect(self, pane, ri):
+        """绝对行号 -> 该行矩形（不可见返回 None）。"""
+        ty, th = self._table_geom(pane)
+        rows_top = ty + HEADER_H + 1
+        vi = ri - pane["scroll"]
+        if vi < 0 or vi >= self._vis_rows(pane):
+            return None
+        y = rows_top + vi * ROW_H
+        return self._rect(TABLE_X, y, TABLE_X + TABLE_W, y + ROW_H)
+
+    def copy_selection(self, pane):
+        """Ctrl+C：选中行复制为制表符分隔文本（列名头行 + 数据行）。"""
+        rows = pane["rows_view"]
+        idxs = sorted(i for i in pane["sel"] if 0 <= i < len(rows))
+        if not idxs:
+            return
+        cols = NET_COLS if pane["kind"] == "net" else MACH_COLS
+        lines = ["\t".join(c[0] for c in cols)]
+        for i in idxs:
+            r = rows[i]
+            cells = []
+            for _label, _w, _align, key in cols:
+                if key == "name":
+                    cells.append(str(r["name"]))
+                elif key == "ep":
+                    cells.append(str(r.get("ep", "-")))
+                else:
+                    cells.append(self._cell(key, r))
+            lines.append("\t".join(cells))
+        text = "\r\n".join(lines) + "\r\n"
+        buf = ctypes.create_unicode_buffer(text)
+        nbytes = (len(text) + 1) * 2
+        h = GlobalAlloc(GMEM_MOVEABLE, nbytes)
+        if not h:
+            return
+        p = GlobalLock(h)
+        if p:
+            ctypes.memmove(ctypes.c_void_p(p), buf, nbytes)
+            GlobalUnlock(h)
+            if OpenClipboard(pane["hwnd"]):
+                EmptyClipboard()
+                SetClipboardData(CF_UNICODETEXT, ctypes.c_void_p(p.value if hasattr(p, "value") else p))
+                CloseClipboard()
+            else:
+                GlobalFree(h)
+        else:
+            GlobalFree(h)
+
+    def _resume_refresh(self, pane):
+        """清除选中后立即恢复表格刷新。"""
+        if pane["kind"] == "net":
+            self.update_net_table(pane)
+        else:
+            self.update_machine_table(pane)
+        user32.InvalidateRect(pane["hwnd"], None, False)
+
+    def update_net_table(self, pane):
+        """网络详情表格：筛选 + 排序后生成结构化行数据（自绘消费）。"""
+        q = pane["search_text"].strip().lower()
         rows = [r for r in self.conns.rows
                 if not q or q in r["name"].lower() or q in str(r["pid"])
                 or q in r["ep"].lower()]
-        if self.filter_mode == "alive":
+        if pane["filter_mode"] == "alive":
             rows = [r for r in rows if r["alive"]]
-        elif self.filter_mode == "dead":
+        elif pane["filter_mode"] == "dead":
             rows = [r for r in rows if not r["alive"]]
-        if self.sort_key == "name":
-            rows.sort(key=lambda r: str(r["name"]).lower(), reverse=self.sort_desc)
+        if pane["sort_key"] == "name":
+            rows.sort(key=lambda r: str(r["name"]).lower(), reverse=pane["sort_desc"])
         else:
-            rows.sort(key=lambda r: r.get(self.sort_key, 0) or 0, reverse=self.sort_desc)
-        has_etw = bool(getattr(self.conns, "etw", None))
-        lines = [
-            f"{fit('PID',7)} {fit('进程',18)} {fit('↓实时',12)} {fit('↑实时',12)} "
-            f"{fit('↓总量',11)} {fit('↑总量',11)} {fit('连接',4)} {fit('Δ',4)} 标记 主要远端",
-            "-" * 104,
-        ]
-        for r in rows:
-            d = r.get("delta", 0)
-            ds = f"+{d}" if d > 0 else str(d)
-            down = format_speed(r.get("down", 0)) if has_etw else "-"
-            up = format_speed(r.get("up", 0)) if has_etw else "-"
-            td = format_bytes(r.get("total_down", 0)) if has_etw else "-"
-            tu = format_bytes(r.get("total_up", 0)) if has_etw else "-"
-            flags = []
-            if not r["alive"]:
-                flags.append("DEAD")
-            if r["ext"]:
-                flags.append("EXT")
-            if r["new"]:
-                flags.append("NEW")
-            line = (f"{fit(r['pid'], 7)} {fit(r['name'], 18)} "
-                    f"{fit(down, 12)} {fit(up, 12)} {fit(td, 11)} {fit(tu, 11)} "
-                    f"{fit(r['n'], 4)} {fit(ds, 4)} {' '.join(flags)} {r['ep'][:26]}")
-            lines.append(line)
-        if not rows:
-            lines.append("(无匹配进程；清空搜索框显示全部)")
-        since_txt = (getattr(self.conns, "etw", None) or {}).get("since", "") or "未启用"
-        key_label = dict(SORT_KEYS).get(self.sort_key, self.sort_key)
-        sort_tag = f"排序 {key_label}{'▼' if self.sort_desc else '▲'}"
-        lines.extend([
-            "",
-            f"{self.conns.etw_status} · {sort_tag} · 筛选 {dict((m, l) for m, l in FILTER_MODES).get(self.filter_mode, '全部')}",
-            f"累计自 {since_txt}（跨重启连续；托盘菜单可重置）· 连接数 = TCP/UDP 端点对数，不是网速",
-            "EXT=公网远端 NEW=本秒新端点 DEAD=进程已结束(连接清零属正常) · ↓/↑实时与总量来自 ETW（需管理员），未启用显示 -",
-            "(已退出) = 该进程已结束，名字是它在退出前被记录下来的才显示真名；2026-11-27 14:00 之前退出且未记录过名字的进程无法追溯，只保留 PID 与累计流量。新进程不会再出现无名死条目。",
-        ])
-        self.icon_rows = ([None, None]
-                          + [self.get_proc_icon(r["pid"], r["name"]) for r in rows])
-        self.icon_rows += [None] * max(0, len(lines) - len(self.icon_rows))
-        user32.SetWindowTextW(self.hwnd_table, "\r\n".join(lines))
-        # 2) 恢复滚动：直接用滚动条定位。EM_SCROLLCARET 只保证"可见"不保证"停在首行"，
-        #    实测刷新后会漂回 0，必须用 WM_VSCROLL/SB_THUMBPOSITION 明确设位置。
-        if first_line > 0:
-            try:
-                user32.SendMessageW(self.hwnd_table, WM_VSCROLL,
-                                    (first_line << 16) | SB_THUMBPOSITION, 0)
-            except Exception:
-                pass
+            rows.sort(key=lambda r: r.get(pane["sort_key"], 0) or 0, reverse=pane["sort_desc"])
+        pane["rows_view"] = rows
+        pane["sampling"] = False
+        pane["status_left"] = f"共 {len(self.conns.rows)} 行 · 筛选后 {len(rows)} 行"
+        self._clamp_scroll(pane)
+
+    def update_machine_table(self, pane):
+        """机器详情表格：读后台线程快照，筛选排序后生成结构化行数据。"""
+        if not self.proc.rows:
+            # 首次打开：后台第一轮采样还没完，空态提示由 _draw_empty 每帧动态画
+            pane["rows_view"] = []
+            pane["sampling"] = True
+            pane["status_left"] = ""
+            self._clamp_scroll(pane)
+            return
+        pane["sampling"] = False
+        q = pane["search_text"].strip().lower()
+        rows = [r for r in self.proc.rows
+                if not q or q in r["name"].lower() or q in str(r["pid"])]
+        key = pane["sort_key"]
+        if key == "name":
+            rows.sort(key=lambda r: str(r["name"]).lower(), reverse=pane["sort_desc"])
+        else:
+            rows.sort(key=lambda r: r.get(key) or 0, reverse=pane["sort_desc"])
+        pane["rows_view"] = rows
+        pane["status_left"] = f"共 {self.proc.nproc} 行 · 筛选后 {len(rows)} 行"
+        self._clamp_scroll(pane)
 
     def paint(self, hwnd):
         ps = PAINTSTRUCT()
@@ -1183,13 +1850,19 @@ class App:
         if hwnd == self.hwnd_bar:
             self.paint_bar(hdc, ps.rcPaint)
         else:
-            self.paint_detail(hdc, ps.rcPaint)
+            pane = self.win2pane.get(hwnd)
+            if pane:
+                if pane["kind"] == "net":
+                    self.paint_net_detail(hdc, ps.rcPaint, pane)
+                else:
+                    self.paint_machine_detail(hdc, ps.rcPaint, pane)
         user32.EndPaint(hwnd, ctypes.byref(ps))
 
     # ---- 菜单与状态 ----
     def show_menu(self, hwnd):
         menu = CreatePopupMenu()
-        user32.AppendMenuW(menu, MF_STRING, ID_DETAIL, "显示/隐藏详情")
+        user32.AppendMenuW(menu, MF_STRING, ID_DETAIL, "显示/隐藏网络详情")
+        user32.AppendMenuW(menu, MF_STRING, ID_DETAIL2, "显示/隐藏机器监视器")
         cur = float(self.cfg.get("interval", 1.0))
         for i, v in enumerate(INTERVALS):
             flag = 0x8 if abs(v - cur) < 0.01 else 0
@@ -1209,9 +1882,11 @@ class App:
         if cmd:
             user32.PostMessageW(hwnd, WM_COMMAND, cmd, 0)
 
-    def on_command(self, cmd):
+    def on_command(self, cmd, pane_key=None):
         if cmd == ID_DETAIL:
-            self.toggle_detail()
+            self.toggle_detail("net")
+        elif cmd == ID_DETAIL2:
+            self.toggle_detail("machine")
         elif cmd == ID_EXIT:
             self.quit()
         elif cmd == ID_ETW:
@@ -1222,23 +1897,26 @@ class App:
             else:
                 msg = start_etw_collector()
                 self.conns.etw_status = msg
-            self.update_table()
-            user32.InvalidateRect(self.hwnd_detail, None, True)
-        elif ID_SORT_BASE <= cmd < ID_SORT_BASE + len(SORT_KEYS):
-            key = SORT_KEYS[cmd - ID_SORT_BASE][0]
-            if key == self.sort_key:
-                self.sort_desc = not self.sort_desc
+            self._table_changed("net")
+        elif ID_SORT_BASE <= cmd < ID_SORT_BASE + max(len(NET_SORT_KEYS), len(MACH_SORT_KEYS)):
+            kind = pane_key or "net"
+            pane = self.panes[kind]
+            keys = NET_SORT_KEYS if kind == "net" else MACH_SORT_KEYS
+            if cmd - ID_SORT_BASE >= len(keys):
+                return
+            key = keys[cmd - ID_SORT_BASE][0]
+            if key == pane["sort_key"]:
+                pane["sort_desc"] = not pane["sort_desc"]
             else:
-                self.sort_key, self.sort_desc = key, True
-            self.update_sort_buttons()
-            self.update_table()
-            user32.InvalidateRect(self.hwnd_detail, None, True)
+                pane["sort_key"], pane["sort_desc"] = key, True
+            self.refresh_buttons(pane)
+            self._table_changed(kind)
         elif ID_FILTER_BASE <= cmd < ID_FILTER_BASE + len(FILTER_MODES):
+            pane = self.panes["net"]   # 只有网络窗有筛选按钮
             mode = FILTER_MODES[cmd - ID_FILTER_BASE][0]
-            self.filter_mode = None if self.filter_mode == mode else mode
-            self.update_sort_buttons()
-            self.update_table()
-            user32.InvalidateRect(self.hwnd_detail, None, True)
+            pane["filter_mode"] = None if pane["filter_mode"] == mode else mode
+            self.refresh_buttons(pane)
+            self._table_changed("net")
         elif cmd == ID_RESET:
             try:
                 os.makedirs(os.path.dirname(ETW_RESET), exist_ok=True)
@@ -1247,8 +1925,7 @@ class App:
                 self.conns.etw_status = "已请求重置累计（下一秒生效）"
             except Exception as e:
                 self.conns.etw_status = f"重置失败: {type(e).__name__}"
-            self.update_table()
-            user32.InvalidateRect(self.hwnd_detail, None, True)
+            self._table_changed("net")
         elif ID_INTERVAL_BASE <= cmd < ID_INTERVAL_BASE + len(INTERVALS):
             v = INTERVALS[cmd - ID_INTERVAL_BASE]
             self.cfg["interval"] = v
@@ -1257,23 +1934,44 @@ class App:
             user32.SetTimer(self.hwnd_bar, 1, int(v * 1000), None)
             self.refresh()
 
-    def open_detail(self):
-        if not self.visible_detail:
-            self.visible_detail = True
-            self.conns.sample()
-            self.update_table()
-            user32.ShowWindow(self.hwnd_detail, SW_SHOW)
-        user32.SetForegroundWindow(self.hwnd_detail)
-        user32.InvalidateRect(self.hwnd_detail, None, True)
-
-    def toggle_detail(self):
-        if self.visible_detail:
-            self.visible_detail = False
-            user32.ShowWindow(self.hwnd_detail, SW_HIDE)
+    def _table_changed(self, kind):
+        """表格状态（排序/筛选/ETW/搜索）变化后：清选中、重建 + 重绘所属窗口。"""
+        pane = self.panes[kind]
+        pane["sel"].clear()
+        pane["hover_row"] = -1
+        if kind == "net":
+            self.update_net_table(pane)
         else:
-            self.open_detail()
+            self.update_machine_table(pane)
+        user32.InvalidateRect(pane["hwnd"], None, True)
+
+    def open_detail(self, kind="net"):
+        pane = self.panes[kind]
+        if not pane["visible"]:
+            # 先弹窗后填数：网络路径 ~0.3s、机器采样在后台（1s 内补上），
+            # 保证双击到窗口出现之间没有任何秒级阻塞
+            pane["visible"] = True
+            user32.ShowWindow(pane["hwnd"], SW_SHOW)
+            if kind == "net":
+                self.conns.sample()
+                self.update_net_table(pane)
+            else:
+                self.update_machine_table(pane)
+                self._proc_wake.set()   # 立刻唤醒后台采样，不等轮询
+        user32.SetForegroundWindow(pane["hwnd"])
+        user32.InvalidateRect(pane["hwnd"], None, True)
+
+    def toggle_detail(self, kind="net"):
+        pane = self.panes[kind]
+        if pane["visible"]:
+            pane["visible"] = False
+            user32.ShowWindow(pane["hwnd"], SW_HIDE)
+        else:
+            self.open_detail(kind)
 
     def quit(self):
+        self._proc_stop.set()
+        self._proc_wake.set()   # 让后台线程尽快看到停止标记
         if self.nid:
             shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(self.nid))
         # 正常退出时停掉两个采集器，不留孤儿提权进程
@@ -1283,6 +1981,9 @@ class App:
             DeleteObject(font)
         for brush in self.brushes.values():
             DeleteObject(brush)
+        for key, pen in self.pens.items():
+            if key != "null":   # NULL_PEN 是 stock 对象，不删
+                DeleteObject(pen)
         seen = set()
         for h in list(self.icon_cache.values()) + [self.icon_default]:
             if not h:
@@ -1309,6 +2010,11 @@ class App:
             return 0
         if msg == WM_ERASEBKGND:
             return 1
+        if msg == WM_DRAWITEM:
+            if wparam:
+                dis = DRAWITEMSTRUCT.from_address(int(lparam))
+                self._draw_button(dis)
+            return 1
         if msg in (WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_CTLCOLORBTN):
             hdc = ctypes.c_void_p(wparam)
             if msg == WM_CTLCOLORBTN:
@@ -1323,21 +2029,142 @@ class App:
             if ev == WM_RBUTTONUP:
                 self.show_menu(hwnd)
             elif ev in (WM_LBUTTONDBLCLK, WM_LBUTTONUP):
-                self.open_detail()
+                self.open_detail("net")
             return 0
         if msg == WM_COMMAND:
             code, cid = (wparam >> 16) & 0xFFFF, wparam & 0xFFFF
-            if code == EN_CHANGE and cid == ID_SEARCH:
-                n = user32.GetWindowTextLengthW(self.hwnd_search)
+            kind = self.ctl2pane.get(lparam)   # 消息来自哪个面板的子控件
+            if code == EN_CHANGE and cid == ID_SEARCH and kind:
+                pane = self.panes[kind]
+                n = user32.GetWindowTextLengthW(pane["search"])
                 buf = ctypes.create_unicode_buffer(n + 1)
-                user32.GetWindowTextW(self.hwnd_search, buf, n + 1)
-                self.search_text = buf.value
-                self.update_table()
+                user32.GetWindowTextW(pane["search"], buf, n + 1)
+                pane["search_text"] = buf.value
+                self._table_changed(kind)
                 return 0
-            self.on_command(cid)
+            self.on_command(cid, kind)
             return 0
+        if msg == WM_MOUSEMOVE:
+            if self.dragging and hwnd == self.hwnd_bar:
+                px = ctypes.c_short(lparam & 0xFFFF).value
+                py = ctypes.c_short((lparam >> 16) & 0xFFFF).value
+                r = RECT()
+                user32.GetWindowRect(hwnd, ctypes.byref(r))
+                user32.MoveWindow(hwnd, r.left + px - self.drag_pt.x,
+                                  r.top + py - self.drag_pt.y,
+                                  r.right - r.left, r.bottom - r.top, True)
+                return 0
+            if hwnd == self.hwnd_bar:
+                # 任务栏框分区悬停：半区高亮 + 手型光标
+                x = ctypes.c_short(lparam & 0xFFFF).value
+                side = "net" if x < NET_SPLIT else "machine"
+                if side != self.bar_hover:
+                    self.bar_hover = side
+                    user32.InvalidateRect(hwnd, ctypes.byref(self._rect(0, 0, NET_SPLIT, BAR_H)), False)
+                    user32.InvalidateRect(hwnd, ctypes.byref(self._rect(NET_SPLIT + 1, 0, BAR_W, BAR_H)), False)
+                tme = TRACKMOUSEEVENT(ctypes.sizeof(TRACKMOUSEEVENT), TME_LEAVE, hwnd, 0)
+                TrackMouseEvent(ctypes.byref(tme))
+                user32.SetCursor(self.hand_cursor)
+                return 0
+            pane = self.win2pane.get(hwnd)
+            if pane:
+                # 表格 hover 行：变化时只失效该行矩形
+                y = ctypes.c_short((lparam >> 16) & 0xFFFF).value
+                ri = self._hit_row(pane, y)
+                if ri != pane["hover_row"]:
+                    for old_ri in (pane["hover_row"], ri):
+                        if old_ri >= 0:
+                            rc = self._row_rect(pane, old_ri)
+                            if rc:
+                                user32.InvalidateRect(hwnd, ctypes.byref(rc), False)
+                    pane["hover_row"] = ri
+                tme = TRACKMOUSEEVENT(ctypes.sizeof(TRACKMOUSEEVENT), TME_LEAVE, hwnd, 0)
+                TrackMouseEvent(ctypes.byref(tme))
+                return 0
+        if msg == WM_MOUSELEAVE:
+            if hwnd == self.hwnd_bar:
+                if self.bar_hover:
+                    self.bar_hover = None
+                    user32.InvalidateRect(hwnd, None, False)
+                return 0
+            pane = self.win2pane.get(hwnd)
+            if pane and pane["hover_row"] >= 0:
+                rc = self._row_rect(pane, pane["hover_row"])
+                pane["hover_row"] = -1
+                if rc:
+                    user32.InvalidateRect(hwnd, ctypes.byref(rc), False)
+            return 0
+        if msg == WM_VSCROLL and hwnd in self.win2pane:
+            pane = self.win2pane[hwnd]
+            code = wparam & 0xFFFF
+            vis = self._vis_rows(pane)
+            maxs = max(0, len(pane["rows_view"]) - vis)
+            pos = pane["scroll"]
+            if code == SB_LINEUP:
+                pos -= 1
+            elif code == SB_LINEDOWN:
+                pos += 1
+            elif code == SB_PAGEUP:
+                pos -= vis
+            elif code == SB_PAGEDOWN:
+                pos += vis
+            elif code in (SB_THUMBPOSITION, SB_THUMBTRACK):
+                pos = (wparam >> 16) & 0xFFFF
+            elif code == SB_TOP:
+                pos = 0
+            elif code == SB_BOTTOM:
+                pos = maxs
+            pos = max(0, min(pos, maxs))
+            if pos != pane["scroll"]:
+                pane["scroll"] = pos
+                self._clamp_scroll(pane)
+                ty, th = self._table_geom(pane)
+                user32.InvalidateRect(hwnd, ctypes.byref(self._rect(TABLE_X, ty, TABLE_X + TABLE_W, ty + th)), False)
+            return 0
+        if msg == WM_MOUSEWHEEL and hwnd in self.win2pane:
+            pane = self.win2pane[hwnd]
+            delta = ctypes.c_short((wparam >> 16) & 0xFFFF).value
+            maxs = max(0, len(pane["rows_view"]) - self._vis_rows(pane))
+            pos = max(0, min(pane["scroll"] - (3 if delta > 0 else -3), maxs))
+            if pos != pane["scroll"]:
+                pane["scroll"] = pos
+                self._clamp_scroll(pane)
+                ty, th = self._table_geom(pane)
+                user32.InvalidateRect(hwnd, ctypes.byref(self._rect(TABLE_X, ty, TABLE_X + TABLE_W, ty + th)), False)
+            return 0
+        if msg == WM_LBUTTONDOWN and hwnd in self.win2pane:
+            pane = self.win2pane[hwnd]
+            SetFocus(hwnd)
+            y = ctypes.c_short((lparam >> 16) & 0xFFFF).value
+            ri = self._hit_row(pane, y)
+            if ri < 0:
+                if pane["sel"]:   # 点击空白清除选中并恢复刷新
+                    pane["sel"].clear()
+                    self._resume_refresh(pane)
+                return 0
+            if wparam & MK_CONTROL:   # Ctrl+点 = 切换多选
+                if ri in pane["sel"]:
+                    pane["sel"].discard(ri)
+                else:
+                    pane["sel"].add(ri)
+            else:                     # 单点 = 单选（冻结重建）
+                pane["sel"].clear()
+                pane["sel"].add(ri)
+            user32.InvalidateRect(hwnd, None, False)
+            return 0
+        if msg == WM_KEYDOWN and hwnd in self.win2pane:
+            pane = self.win2pane[hwnd]
+            if wparam == VK_ESCAPE and pane["sel"]:   # Esc 清选中
+                pane["sel"].clear()
+                self._resume_refresh(pane)
+                return 0
+            if wparam == 0x43 and (GetKeyState(VK_CONTROL) & 0x8000):
+                self.copy_selection(pane)             # Ctrl+C 复制选中行
+                return 0
         if msg in (WM_LBUTTONDBLCLK,) and hwnd == self.hwnd_bar:
-            self.open_detail()  # 不是 toggle：双击不会先开后关
+            # 双击左半区弹网络详情，右半区弹机器详情（分隔线 NET_SPLIT）
+            x = ctypes.c_short(lparam & 0xFFFF).value
+            self.open_detail("net" if x < NET_SPLIT else "machine")
             return 0
         if msg == WM_RBUTTONUP and hwnd == self.hwnd_bar:
             self.show_menu(hwnd)
@@ -1349,15 +2176,6 @@ class App:
                                  ctypes.c_short((lparam >> 16) & 0xFFFF).value)
             user32.SetCapture(hwnd)
             return 0
-        if msg == WM_MOUSEMOVE and self.dragging and hwnd == self.hwnd_bar:
-            px = ctypes.c_short(lparam & 0xFFFF).value
-            py = ctypes.c_short((lparam >> 16) & 0xFFFF).value
-            r = RECT()
-            user32.GetWindowRect(hwnd, ctypes.byref(r))
-            user32.MoveWindow(hwnd, r.left + px - self.drag_pt.x,
-                              r.top + py - self.drag_pt.y,
-                              r.right - r.left, r.bottom - r.top, True)
-            return 0
         if msg == WM_LBUTTONUP and hwnd == self.hwnd_bar:
             if self.dragging:
                 self.dragging = False
@@ -1367,12 +2185,15 @@ class App:
                 self.cfg["offset"] = [r.left, r.top]
                 save_config(self.cfg)
             elif self.embedded:
-                self.open_detail()
+                x = ctypes.c_short(lparam & 0xFFFF).value
+                self.open_detail("net" if x < NET_SPLIT else "machine")
             return 0
-        if msg == WM_CLOSE and hwnd == self.hwnd_detail:
-            self.visible_detail = False
-            user32.ShowWindow(hwnd, SW_HIDE)
-            return 0
+        if msg == WM_CLOSE:
+            pane = self.win2pane.get(hwnd)
+            if pane:
+                pane["visible"] = False
+                user32.ShowWindow(hwnd, SW_HIDE)
+                return 0
         if msg == WM_DESTROY and hwnd == self.hwnd_bar:
             user32.PostQuitMessage(0)
             return 0
@@ -1381,16 +2202,22 @@ class App:
     def refresh(self):
         self.monitor.sample()
         self.machine = read_machine_state()
-        if self.visible_detail:
+        net = self.panes.get("net")
+        mach = self.panes.get("machine")
+        if net and net["visible"]:
             self.conns.sample()
-            self.update_table()
+            if not net["sel"]:   # 选中期间冻结表格重建（复制不被打断）
+                self.update_net_table(net)
+        if mach and mach["visible"] and not mach["sel"]:
+            self.update_machine_table(mach)   # 只读后台线程的现成快照
         if self.nid:
             self.nid.uFlags = NIF_TIP
             self.nid.szTip = f"D {format_speed(self.monitor.down)}  U {format_speed(self.monitor.up)}"
             shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(self.nid))
         user32.InvalidateRect(self.hwnd_bar, None, True)
-        if self.visible_detail:
-            user32.InvalidateRect(self.hwnd_detail, None, True)
+        for pane in (net, mach):
+            if pane and pane["visible"]:
+                user32.InvalidateRect(pane["hwnd"], None, True)
 
     def _auto_start_etw(self):
         """每次启动自动拉起两个提权采集器：先停旧实例，再弹一次 UAC。

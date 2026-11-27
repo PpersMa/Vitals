@@ -1,15 +1,20 @@
 # PulseBar
 
-原 NetSpeedLite。纯 Win32 实现的 Windows 任务栏实时监控工具——左侧网络、右侧机器，一个 ~30 MB 内存、无任何 GUI 框架依赖的 Python 程序。
+原 NetSpeedLite。纯 Win32 实现的 Windows 任务栏实时监控工具——左侧网络、右侧机器，双击分区弹出对应的独立监视器窗口，无任何 GUI 框架依赖的 Python 程序。
 
 ## 特性
 
-- **任务栏内嵌状态框**：像"驱动大师温度框"一样固定在任务栏右侧。左半显示实时 ↓/↑ 网速（自动换算 B/s → KB/s → MB/s），右半显示 CPU/GPU 温度、功率与负载，温度过高自动变橙色/红色
-- **精确到每进程的流量统计**：通过管理员 ETW 会话（`Microsoft-Windows-Kernel-Network`）采集真实收发字节，不是连接数估算
+- **任务栏内嵌状态框**（216×36）：像"驱动大师温度框"一样固定在任务栏右侧。左半显示实时 ↓/↑ 网速（自动换算 B/s → KB/s → MB/s），右半显示 CPU/GPU 温度、功率与负载；温度四档色阶（<60° 白 / 60–70° 黄 / 70–85° 橙 / ≥85° 红），鼠标悬停分区高亮 + 手型光标
+- **双击分区弹独立监视器**：双击左半区弹**网络监视器**、右半区弹**机器监视器**（1080×712，可同时开、独立关闭）；托盘双击/菜单同样按分区生效
+- **精确到每进程的流量统计**：通过管理员 ETW 会话（`Microsoft-Windows-Kernel-Network`）采集真实收发字节，不是连接数估算；累计量落盘持久化，从授权时刻起跨重启连续，跨开机自动归零，托盘菜单可手动重置
 - **机器传感器**：CPU/GPU 温度与功率、负载、内存占用，基于 LibreHardwareMonitor（独立采集器进程，状态文件通信，崩溃不影响网络功能）
-- **累计持久化**：累计量落盘 `etw_totals.json`，从授权时刻起跨重启连续统计，不随工具开关清零；跨开机自动归零，也可在托盘菜单手动重置
-- **详情面板**：网络 + 机器双排卡片总览 + 可复制表格 + 搜索过滤 + 全部/活/死进程筛选 + 7 种排序 + 每行应用图标
-- **低占用**：纯 `ctypes` 调用 Win32 API，无 Tkinter / Qt / Electron
+- **每进程资源详情**（机器监视器）：内存（Working Set）/ 内存占比 / CPU% / 磁盘读速·写速 / 累计读写，后台线程每 2s 采样，不阻塞界面
+- **B+ 信息密度界面**：64px 紧凑指标条（label 左 / 数值右同基线）、标题渐变饰条、自绘表格（斑马纹、hover 行高亮、点选行 + Ctrl 多选）、排序方向几何箭头、按钮 hover/按下/选中四态
+- **表格可复制**：Ctrl+C 复制选中行（制表符分隔，带列名头行，可直接粘进 Excel）；选中期间自动刷新冻结并在状态行明示，清除选中立即恢复
+- **搜索与筛选**：即时搜索（进程名 / PID / IP，命中子串高亮）、全部/活跃/已退出三档筛选、已退出进程 ≥3 条自动分组线；每个窗口 7 种排序一键切换
+- **低占用**：纯 `ctypes` 调用 Win32/GDI API，无 Tkinter / Qt / Electron，全部界面 GDI 自绘
+
+界面效果预览（设计稿）：[docs/ui_preview_v1.html](docs/ui_preview_v1.html)
 
 ## 架构
 
@@ -17,7 +22,7 @@
 ┌────────────────────────┐  etw_stats.json (每进程速率)   ┌──────────────────────┐
 │ netspeed_lite.py       │ ←───────────────────────────  │ etw_collector.py     │
 │ 主程序（任务栏框+托盘  │  etw_totals.json (累计基线)   │ ETW 采集器（管理员） │
-│ +详情面板+图标自绘）   │  etw_stop.flag / reset.flag → │ pyetwkit 消费事件    │
+│ +双监视器窗口+自绘UI） │  etw_stop.flag / reset.flag → │ pyetwkit 消费事件    │
 │                        │                               └──────────────────────┘
 │                        │  machine_stats.json (温度等)  ┌──────────────────────┐
 │                        │ ←───────────────────────────  │ machine_collector.py │
@@ -47,19 +52,29 @@ run.bat
 
 ```bash
 pip install pyinstaller
-pyinstaller --noconfirm --noconsole --clean --name NetSpeedLite --icon app.ico netspeed_lite.py
-pyinstaller --noconfirm --noconsole --onefile --clean --name NetSpeedLiteEtw etw_collector.py
-pyinstaller --noconfirm --noconsole --onefile --clean --name NetSpeedLiteMachine --add-binary "lib/*.dll;." machine_collector.py
+pyinstaller --noconfirm --clean --onedir --windowed --icon app.ico --name NetSpeedLite netspeed_lite.py
+pyinstaller --noconfirm --clean --onefile --windowed --name NetSpeedLiteEtw etw_collector.py
+pyinstaller --noconfirm --clean --onefile --windowed --name NetSpeedLiteMachine --add-binary "lib/*.dll;." machine_collector.py
 cp NetSpeedLiteEtw.exe NetSpeedLiteMachine.exe app.ico dist/NetSpeedLite/   # 采集器与图标放进主程序目录
 ```
 
-**日常建议直接源码运行**（主程序约 30 MB 内存，其中 18 MB 是 CPython 解释器地板）；exe 版适合分发或换机部署（磁盘 ~41 MB）。
+**资源占用实测**（参考机：约 300 进程）：
+
+| 进程 | 内存 | 说明 |
+|---|---|---|
+| 主程序（源码运行） | ~30 MB | 其中约 18 MB 是 CPython 解释器地板 |
+| 主程序（exe） | ~41.5 MB | PyInstaller 解包开销 |
+| ETW 采集器（exe） | ~23 MB | pyetwkit 事件消费 |
+| 机器采集器（exe） | ~109 MB | pythonnet + .NET 运行时地板，重写 C#/Rust 可压到 <10 MB |
+
+磁盘占用：exe 版目录 ~44 MB。**日常建议直接源码运行**；exe 版适合分发或换机部署。
 
 ## 已知限制
 
 - UAC 每次启动需确认一次，Windows 无法静默提权
 - CPU 功率读 MSR 需要内核驱动：非管理员时温度/功率显示 `-`，负载与内存仍可用（Intel 机型多数温度可读）
 - GPU 功率/显存依赖 NVIDIA/AMD 驱动接口，部分机型需提权后才出值
+- 机器监视器打开期间后台每 2s 采样一轮（psutil 逐进程路线，约占单核 40%），关闭窗口即停止采样
 - 图标按进程名缓存：同名不同 exe 复用同一图标；已退出进程显示默认图标
 - ETW 采集器被强杀可能残留僵尸会话，但下次启动会自动用 `logman` 清理
 - 历史上未记录过名字就已退出的进程只显示 PID（进程死了名字无从查起），新进程都会被记住名字
@@ -69,10 +84,11 @@ cp NetSpeedLiteEtw.exe NetSpeedLiteMachine.exe app.ico dist/NetSpeedLite/   # �
 欢迎 PR！这个项目还有很多可以打磨的地方：
 
 - **Windows 11 适配**：任务栏嵌入坐标在 Win11 上未充分测试
-- **暗色/亮色主题自适应**：目前按深色主题绘制
-- **UI 打磨**：详情面板排版、图标栏体验、DPI 缩放
+- **暗色/亮色主题自适应**：目前按深色主题绘制（B+ 视觉体系，色板见代码常量区）
+- **DPI 缩放**：高分屏下布局按 96 DPI 设计，150% 缩放未适配
+- **采样性能**：机器监视器逐进程采样可换 `NtQuerySystemInformation` 单次调用，0.8s → <50ms
 - **传感器扩展**：主板/硬盘温度、电池、风扇转速（LHM 已支持，加选取即可）
-- **低内存原生重写**：Rust/C 重写可压到 1–2 MB（Python 路线的下限约 30 MB）
+- **低内存原生重写**：机器采集器换 C#/Rust 原生可把 ~109 MB 压到 <10 MB
 
 流程很简单：Fork → 改 → 提 PR。Issue 提 bug 时请附 Windows 版本和复现步骤。
 

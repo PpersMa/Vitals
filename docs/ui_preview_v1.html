@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>PulseBar 视觉方向预览 · A Aurora / B Grid</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#0C0E12;color:#C4CCD8;font-family:"Microsoft YaHei UI","Segoe UI",sans-serif;padding:36px 20px 60px}
+.wrap{max-width:1960px;margin:0 auto}
+h1{font-size:20px;font-weight:700;color:#EDF2FA}
+.sub{font-size:12px;color:#7C8698;margin-top:6px}
+.cols{display:flex;gap:36px;justify-content:center;flex-wrap:wrap;margin-top:28px}
+.dir{width:896px}
+.tag{display:inline-flex;align-items:baseline;gap:10px;padding:7px 16px;border-radius:8px;font-size:13px;font-weight:700;color:#EDF2FA}
+.tag small{font-weight:400;color:#8A94A6;font-size:11px}
+.tagA{background:linear-gradient(90deg,#16323C,#232935);border:1px solid #2A5A6E}
+.tagB{background:#20262F;border:1px solid #3A4550}
+.note{font-size:11px;color:#6E7987;margin:8px 0 0 2px}
+.desk{height:80px;border-radius:10px;position:relative;overflow:hidden;margin-top:14px}
+.deskA{background:linear-gradient(120deg,#31406B 0%,#1E2740 45%,#3A2B55 100%)}
+.deskB{background:linear-gradient(120deg,#262C34,#1B2027)}
+.taskbar{position:absolute;left:0;right:0;bottom:0;height:40px;background:rgba(14,16,21,.94);display:flex;align-items:center;padding:0 12px;gap:9px}
+.ticon{width:26px;height:26px;border-radius:6px;opacity:.85;flex:none}
+.tstart{background:linear-gradient(135deg,#4FC8E8,#3A7BD5)}
+.tstartB{background:#5C8DB8}
+.t2{background:#3B8A5A}.t3{background:#B56540}.t4{background:#5A6BC0}.t5{background:#8A5AB0}
+.pulse{width:216px;height:36px;margin-left:6px;flex:none;display:flex;overflow:hidden}
+.clock{margin-left:auto;text-align:right;font-size:11px;color:#C4CCD8;line-height:1.35}
+.clock small{display:block;font-size:10px;color:#8A94A6}
+/* ===== 方向 A ===== */
+.pulseA{background:#14171E;border:1px solid #2C3541;border-radius:7px}
+.pulseA .half{flex:1;display:flex;flex-direction:column;justify-content:center;gap:2px;padding:0 10px}
+.pulseA .half+.half{border-left:1px solid #2C3541}
+.prow{display:flex;align-items:center;gap:4px;font-size:10px;font-weight:600;font-family:"Segoe UI"}
+.pl{color:#7C8698;font-weight:400;font-size:9px}
+.g{color:#57D9A3}.o{color:#FFB454}.b{color:#58A6F0}.r{color:#FF6B6B}.v{color:#A78BFA}.cy{color:#4FC8E8}.w{color:#EDF2FA}
+.win{width:864px;height:574px;margin-top:20px;border-radius:10px;display:flex;flex-direction:column;overflow:hidden;border:1px solid}
+.winA{background:#1A1E26;border-color:#2A3140}
+.tbA{display:flex;align-items:flex-start;padding:18px 24px 0}
+.tbA h2{font-size:17px;font-weight:700;color:#EDF2FA}
+.tbA .accentbar{width:40px;height:3px;border-radius:2px;background:linear-gradient(90deg,#4FC8E8,#7A6CF0);margin:6px 0 0 2px}
+.wstatA{margin-left:auto;text-align:right;font-size:9.5px;color:#8A94A6;line-height:1.6}
+.wstatA b{color:#C4CCD8;font-weight:600}
+.cardsA{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;padding:16px 24px 0}
+.cardA{position:relative;height:74px;background:#232935;border:1px solid #2C3541;border-radius:8px;padding:11px 14px 0;overflow:hidden;box-shadow:inset 0 1px 0 #2E3644}
+.cardA::before{content:"";position:absolute;top:0;left:10px;right:10px;height:3px;border-radius:0 0 3px 3px}
+.cardA.cg::before{background:#57D9A3}.cardA.co::before{background:#FFB454}.cardA.cb::before{background:#58A6F0}.cardA.cv::before{background:#A78BFA}
+.cardA .lb{font-size:10px;color:#8A94A6}
+.cardA .vl{font-size:20px;font-weight:700;color:#EDF2FA;font-family:"Segoe UI";margin-top:4px}
+.cardA .vl small{font-size:10px;font-weight:400;color:#8A94A6;margin-left:3px}
+.cardA .ft{font-size:9px;color:#6E7987;margin-top:2px}
+.toolA{display:flex;align-items:center;gap:8px;padding:14px 24px 0;flex-wrap:wrap}
+.searchA{width:150px;height:26px;background:#1E242D;border:1px solid #2C3541;border-radius:7px;display:flex;align-items:center;padding:0 10px;font-size:10.5px;color:#5F6B7D}
+.btnA{height:26px;padding:0 11px;border-radius:7px;background:#232935;border:1px solid transparent;color:#9AA6B8;font-size:10.5px;display:inline-flex;align-items:center}
+.btnA.sel{border-color:#4FC8E8;color:#4FC8E8;background:#1E3342}
+.btnA .arr{margin-left:4px;font-size:8px}
+.sep{width:1px;height:16px;background:#2C3541;margin:0 2px}
+.tblA{margin:14px 24px 0;border-top:1px solid #262D38}
+.thA{display:flex;font-size:9px;color:#6E7987;height:22px;align-items:center}
+.trA{display:flex;height:20px;align-items:center;font-family:Consolas,monospace;font-size:11px;color:#C4CCD8;border-top:1px solid #262D38}
+.icon{width:18px;display:flex;justify-content:center}
+.ico{width:13px;height:13px;border-radius:3.5px;font-size:8px;font-weight:700;color:#10141A;display:flex;align-items:center;justify-content:center;font-family:"Segoe UI";flex:none}
+.n1{width:44px;text-align:right;padding-right:8px}.n2{width:104px}.n3{width:62px;text-align:right;padding-right:8px}.n4{width:58px;text-align:right;padding-right:8px}.n5{width:60px;text-align:right;padding-right:8px}.n6{width:60px;text-align:right;padding-right:8px}.n7{width:36px;text-align:right;padding-right:8px}.n8{width:48px;text-align:right;padding-right:8px}.n9{width:44px}.n10{flex:1;color:#7C8698}
+.stA{margin-top:auto;display:flex;align-items:center;gap:7px;padding:10px 24px 14px;font-size:10.5px;color:#7C8698;border-top:1px solid #262D38}
+.dotg{width:6px;height:6px;border-radius:50%;background:#57D9A3;flex:none}
+/* ===== 方向 B ===== */
+.pulseB{background:#171B22;border:1px solid #333C46;border-radius:5px;font-family:Consolas,monospace}
+.pulseB .half{flex:1;display:flex;flex-direction:column;justify-content:center;gap:1px;padding:0 8px}
+.pulseB .half+.half{border-left:1px solid #333C46}
+.prowB{font-size:10px;color:#97A1B0}
+.prowB b{color:#DFE6EE;font-weight:700}
+.winB{background:#1B1F26;border-color:#2C343E}
+.tbB{display:flex;align-items:baseline;padding:16px 20px 0}
+.tbB h2{font-size:13px;font-weight:700;color:#DFE6EE}
+.tbB .ver{font-size:10px;color:#6E7987;margin-left:8px;font-family:Consolas}
+.wstatB{margin-left:auto;text-align:right;font-size:9.5px;color:#8A94A6;font-family:Consolas;line-height:1.6}
+.cardsB{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;padding:14px 20px 0}
+.cardB{position:relative;height:52px;background:#222831;border:1px solid #2C343E;border-radius:4px;padding:9px 12px 0;overflow:hidden}
+.cardB::before{content:"";position:absolute;top:0;left:0;right:0;height:2px}
+.cardB.cg::before{background:#6FCF97}.cardB.co::before{background:#E0A458}.cardB.cb::before{background:#6EA8DC}.cardB.cv::before{background:#9A8FC4}
+.cardB .row1{display:flex;align-items:baseline;justify-content:space-between;margin-top:3px}
+.cardB .lb{font-size:10px;color:#97A1B0}
+.cardB .vl{font-family:Consolas,monospace;font-size:14px;font-weight:700;color:#DFE6EE}
+.cardB .vl small{font-size:9px;color:#6E7987;font-weight:400}
+.cardB .ft{font-size:9px;color:#6E7987;font-family:Consolas,monospace;margin-top:4px}
+.toolB{display:flex;align-items:center;gap:6px;padding:12px 20px 0;flex-wrap:wrap}
+.searchB{width:140px;height:24px;background:#171B22;border:1px solid #333C46;border-radius:3px;display:flex;align-items:center;padding:0 9px;font-size:10px;color:#5F6B7D;font-family:Consolas,monospace}
+.btnB{height:24px;padding:0 9px;border-radius:3px;background:#242A33;border:1px solid #333C46;color:#97A1B0;font-size:10px;display:inline-flex;align-items:center}
+.btnB.sel{background:#33526B;border-color:#3D5F7D;color:#E4EEF7}
+.btnB .arr{margin-left:4px;font-size:8px}
+.sepB{width:1px;height:14px;background:#333C46;margin:0 1px}
+.tblB{margin:12px 20px 0}
+.thB{display:flex;height:20px;align-items:center;font-size:9px;color:#6E7987;border-bottom:1px solid #3A4550}
+.trB{display:flex;height:19px;align-items:center;font-family:Consolas,monospace;font-size:11px;color:#C9D1DC}
+.trB.zb{background:#20252D}
+.grpB{display:flex;align-items:center;height:16px;font-size:9px;color:#6E7987;border-top:1px solid #3A4550;padding-left:2px;font-family:"Microsoft YaHei UI"}
+.icoB{width:12px;height:12px;border-radius:2px;font-size:7px;font-weight:700;color:#10141A;display:flex;align-items:center;justify-content:center;font-family:"Segoe UI";flex:none}
+.iconB{width:18px;display:flex;justify-content:center}
+.nB1{width:44px;text-align:right;padding-right:8px}.nB2{width:104px}.nB3{width:62px;text-align:right;padding-right:8px}.nB4{width:58px;text-align:right;padding-right:8px}.nB5{width:58px;text-align:right;padding-right:8px}.nB6{width:60px;text-align:right;padding-right:8px}.nB7{width:58px;text-align:right;padding-right:8px}.nB8{width:60px;text-align:right;padding-right:8px}.nB9{flex:1;text-align:right}
+.stB{margin-top:auto;display:flex;justify-content:space-between;padding:8px 20px 12px;font-size:10px;color:#7C8698;font-family:Consolas,monospace;border-top:1px solid #2C343E}
+.foot{margin-top:36px;text-align:center;font-size:11px;color:#5F6B7D}
+.mg{color:#57D9A3}.mo{color:#FFB454}.mb{color:#58A6F0}.mv{color:#A78BFA}.mr{color:#FF6B6B}.mc{color:#4FC8E8}
+.bmg{color:#6FCF97}.bmo{color:#E0A458}.bmb{color:#6EA8DC}.bmv{color:#9A8FC4}.bmr{color:#E85D5D}.bmc{color:#5C8DB8}
+.dead{color:#6E7987}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>PulseBar 视觉方向预览</h1>
+<div class="sub">窗口与卡片按 0.8 缩放（真实 1080×712 → 864×574），任务栏框为真实尺寸 216×36 · GDI 落地注记见配套文档</div>
+
+<div class="cols">
+
+<!-- ================= 方向 A ================= -->
+<div class="dir">
+  <span class="tag tagA">方向 A · Aurora 现代仪表盘 <small>更深底色 · 微立体卡片 · 青色唯一强调 · 大数字</small></span>
+  <div class="note">卡片顶部 1px 高光用 box-shadow 模拟 GDI 的 1px 亮线；标题饰条渐变在 GDI 用 GradientFill(msimg32)。</div>
+
+  <div class="desk deskA"><div class="taskbar">
+    <div class="ticon tstart"></div><div class="ticon t2"></div><div class="ticon t3"></div><div class="ticon t4"></div><div class="ticon t5"></div>
+    <div class="pulse pulseA">
+      <div class="half">
+        <div class="prow"><span class="g">↓</span><span class="w">12.4 MB/s</span></div>
+        <div class="prow"><span class="o">↑</span><span class="w">3.1 MB/s</span></div>
+      </div>
+      <div class="half">
+        <div class="prow"><span class="pl">CPU</span><span class="o">62°</span><span class="w">45W 38%</span></div>
+        <div class="prow"><span class="pl">GPU</span><span class="w">55°</span><span class="w">120W 12%</span></div>
+      </div>
+    </div>
+    <div class="clock">14:32<small>2026/02/14 周六</small></div>
+  </div></div>
+
+  <div class="win winA">
+    <div class="tbA"><div><h2>网络监视器</h2><div class="accentbar"></div></div>
+      <div class="wstatA">TCP 连接 <b>47</b> · 新增 <b>3</b><br>刷新 1.0s · 采样 60s</div></div>
+    <div class="cardsA">
+      <div class="cardA cg"><div class="lb">实时下行</div><div class="vl">12.4<small>MB/s</small></div><div class="ft">峰值 18.6 · 2 分钟前</div></div>
+      <div class="cardA co"><div class="lb">实时上行</div><div class="vl">3.1<small>MB/s</small></div><div class="ft">峰值 5.8 · 11 分钟前</div></div>
+      <div class="cardA cb"><div class="lb">今日下行</div><div class="vl">8.2<small>GB</small></div><div class="ft">较昨日 +12%</div></div>
+      <div class="cardA cv"><div class="lb">活动连接</div><div class="vl">47</div><div class="ft">新增 3 · 关闭 5</div></div>
+    </div>
+    <div class="toolA">
+      <div class="searchA">搜索进程 / PID / 远端…</div>
+      <div class="btnA sel">全部</div><div class="btnA">活跃</div><div class="btnA">静默</div>
+      <div class="sep"></div>
+      <div class="btnA sel">实时下行<span class="arr">▼</span></div><div class="btnA">实时上行</div><div class="btnA">总下行</div><div class="btnA">总上行</div><div class="btnA">连接数</div><div class="btnA">增量</div><div class="btnA">标记</div>
+    </div>
+    <div class="tblA">
+      <div class="thA"><div class="icon"></div><div class="n1">PID</div><div class="n2">进程</div><div class="n3">↓ 实时</div><div class="n4">↑ 实时</div><div class="n5">↓ 总量</div><div class="n6">↑ 总量</div><div class="n7">连接</div><div class="n8">Δ</div><div class="n9">标记</div><div class="n10">主要远端</div></div>
+      <div class="trA"><div class="icon"><div class="ico" style="background:#4FC8E8">W</div></div><div class="n1">4128</div><div class="n2">WorkBuddy.exe</div><div class="n3 mg">1.8M</div><div class="n4 mo">512K</div><div class="n5">4.2G</div><div class="n6">1.1G</div><div class="n7">12</div><div class="n8 mg">+2.1M</div><div class="n9 mg">活</div><div class="n10">api.workbuddy.ai</div></div>
+      <div class="trA"><div class="icon"><div class="ico" style="background:#58A6F0">E</div></div><div class="n1">8164</div><div class="n2">msedge.exe</div><div class="n3 mg">4.6M</div><div class="n4 mo">890K</div><div class="n5">12.8G</div><div class="n6">2.4G</div><div class="n7">31</div><div class="n8 mg">+1.2M</div><div class="n9 mg">活</div><div class="n10">www.zhihu.com</div></div>
+      <div class="trA"><div class="icon"><div class="ico" style="background:#57D9A3">C</div></div><div class="n1">9032</div><div class="n2">Code.exe</div><div class="n3 mg">2.2M</div><div class="n4 mo">340K</div><div class="n5">6.1G</div><div class="n6">980M</div><div class="n7">8</div><div class="n8 mg">+640K</div><div class="n9 mg">活</div><div class="n10">marketplace.visualst…</div></div>
+      <div class="trA"><div class="icon"><div class="ico" style="background:#FF6B6B">云</div></div><div class="n1">7744</div><div class="n2">云音乐.exe</div><div class="n3 mg">890K</div><div class="n4 mo">96K</div><div class="n5">1.4G</div><div class="n6">220M</div><div class="n7">6</div><div class="n8 mg">+120K</div><div class="n9 mg">活</div><div class="n10">music.163.com</div></div>
+      <div class="trA"><div class="icon"><div class="ico" style="background:#57D9A3">微</div></div><div class="n1">6210</div><div class="n2">WeChat.exe</div><div class="n3 mg">420K</div><div class="n4 mo">1.1M</div><div class="n5">890M</div><div class="n6">3.2G</div><div class="n7">9</div><div class="n8 mg">+780K</div><div class="n9 mg">活</div><div class="n10">hkext.weixin.qq.com</div></div>
+      <div class="trA"><div class="icon"><div class="ico" style="background:#6E7987">S</div></div><div class="n1">5188</div><div class="n2">steam.exe</div><div class="n3">156K</div><div class="n4">48K</div><div class="n5">480M</div><div class="n6">96M</div><div class="n7">3</div><div class="n8">0</div><div class="n9 dead">死</div><div class="n10">media.steampowered…</div></div>
+      <div class="trA"><div class="icon"><div class="ico" style="background:#58A6F0">Py</div></div><div class="n1">3300</div><div class="n2">python.exe</div><div class="n3">96K</div><div class="n4">24K</div><div class="n5">120M</div><div class="n6">32M</div><div class="n7">2</div><div class="n8 mr">-8K</div><div class="n9 dead">死</div><div class="n10">pypi.org</div></div>
+      <div class="trA"><div class="icon"><div class="ico" style="background:#A78BFA">微</div></div><div class="n1">6420</div><div class="n2">WeChatAppEx.exe</div><div class="n3 mg">210K</div><div class="n4 mo">180K</div><div class="n5">340M</div><div class="n6">260M</div><div class="n7">5</div><div class="n8 mg">+90K</div><div class="n9 mg">活</div><div class="n10">mp.weixin.qq.com</div></div>
+      <div class="trA"><div class="icon"><div class="ico" style="background:#6E7987">s</div></div><div class="n1">1024</div><div class="n2">svchost.exe</div><div class="n3">64K</div><div class="n4">12K</div><div class="n5">96M</div><div class="n6">18M</div><div class="n7">1</div><div class="n8">0</div><div class="n9 dead">—</div><div class="n10">—</div></div>
+      <div class="trA"><div class="icon"><div class="ico" style="background:#6E7987">D</div></div><div class="n1">888</div><div class="n2">dwm.exe</div><div class="n3">12K</div><div class="n4">4K</div><div class="n5">18M</div><div class="n6">3M</div><div class="n7">0</div><div class="n8">0</div><div class="n9 dead">—</div><div class="n10">—</div></div>
+    </div>
+    <div class="stA"><div class="dotg"></div>47 活动连接 · 3 条新增 · 刷新间隔 1.0s · 缓存 214 条记录</div>
+  </div>
+
+  <div class="win winA">
+    <div class="tbA"><div><h2>机器监视器</h2><div class="accentbar"></div></div>
+      <div class="wstatA">CPU <b>62° 45W</b> · GPU <b>55° 120W</b><br>内存 <b>11.3 / 16 GB</b> · 磁盘 <b>3.2 MB/s</b></div></div>
+    <div class="cardsA">
+      <div class="cardA co"><div class="lb">CPU 温度</div><div class="vl">62<small>°C</small></div><div class="ft">45W · 负载 38%</div></div>
+      <div class="cardA cb"><div class="lb">GPU 温度</div><div class="vl">55<small>°C</small></div><div class="ft">120W · 负载 12%</div></div>
+      <div class="cardA cg"><div class="lb">内存占用</div><div class="vl">11.3<small>GB</small></div><div class="ft">70.6% · 可用 6.1</div></div>
+      <div class="cardA cv"><div class="lb">CPU 负载</div><div class="vl">38<small>%</small></div><div class="ft">16 核 · 24 线程</div></div>
+      <div class="cardA cb"><div class="lb">进程数</div><div class="vl">284</div><div class="ft">线程 3.4k · 句柄 128k</div></div>
+      <div class="cardA cv"><div class="lb">内存合计</div><div class="vl">8.9<small>GB</small></div><div class="ft">全部进程 · Top1 24.9%</div></div>
+      <div class="cardA cg"><div class="lb">磁盘读取</div><div class="vl">3.2<small>MB/s</small></div><div class="ft">累计 1.8 TB</div></div>
+      <div class="cardA co"><div class="lb">磁盘写入</div><div class="vl">1.1<small>MB/s</small></div><div class="ft">累计 640 GB</div></div>
+    </div>
+    <div class="toolA">
+      <div class="searchA">搜索进程 / PID…</div>
+      <div class="btnA sel">内存<span class="arr">▼</span></div><div class="btnA">占比</div><div class="btnA">CPU%</div><div class="btnA">读速</div><div class="btnA">写速</div><div class="btnA">累计读</div><div class="btnA">累计写</div>
+    </div>
+    <div class="tblA">
+      <div class="thA"><div class="icon"></div><div class="n1">PID</div><div class="n2">进程</div><div class="n3">内存</div><div class="n4">占比</div><div class="n5">CPU%</div><div class="n6">磁盘读</div><div class="n7">写速</div><div class="n8">累计读</div><div class="n10">累计写</div></div>
+      <div class="trA"><div class="icon"><div class="ico" style="background:#4FC8E8">W</div></div><div class="n1">4128</div><div class="n2">WorkBuddy.exe</div><div class="n3">1.6 GB</div><div class="n4">14.2%</div><div class="n5 mo">18.4</div><div class="n6 mg">2.1 MB/s</div><div class="n7">480 KB/s</div><div class="n8">42.1 GB</div><div class="n10">8.4 GB</div></div>
+      <div class="trA"><div class="icon"><div class="ico" style="background:#58A6F0">E</div></div><div class="n1">8164</div><div class="n2">msedge.exe</div><div class="n3">2.8 GB</div><div class="n4">24.9%</div><div class="n5">6.2</div><div class="n6">860 KB/s</div><div class="n7">210 KB/s</div><div class="n8">18.6 GB</div><div class="n10">3.1 GB</div></div>
+      <div class="trA"><div class="icon"><div class="ico" style="background:#57D9A3">C</div></div><div class="n1">9032</div><div class="n2">Code.exe</div><div class="n3">1.9 GB</div><div class="n4">16.9%</div><div class="n5 mo">12.7</div><div class="n6 mg">1.4 MB/s</div><div class="n7">320 KB/s</div><div class="n8">9.8 GB</div><div class="n10">2.2 GB</div></div>
+      <div class="trA"><div class="icon"><div class="ico" style="background:#57D9A3">微</div></div><div class="n1">6210</div><div class="n2">WeChat.exe</div><div class="n3">810 MB</div><div class="n4">7.2%</div><div class="n5">2.4</div><div class="n6">180 KB/s</div><div class="n7 mo">1.1 MB/s</div><div class="n8">6.8 GB</div><div class="n10">12.4 GB</div></div>
+      <div class="trA"><div class="icon"><div class="ico" style="background:#FF6B6B">云</div></div><div class="n1">7744</div><div class="n2">云音乐.exe</div><div class="n3">620 MB</div><div class="n4">5.5%</div><div class="n5">3.1</div><div class="n6">240 KB/s</div><div class="n7">88 KB/s</div><div class="n8">4.2 GB</div><div class="n10">1.6 GB</div></div>
+      <div class="trA"><div class="icon"><div class="ico" style="background:#A78BFA">微</div></div><div class="n1">6420</div><div class="n2">WeChatAppEx.exe</div><div class="n3">540 MB</div><div class="n4">4.8%</div><div class="n5">4.6</div><div class="n6">320 KB/s</div><div class="n7">140 KB/s</div><div class="n8">3.4 GB</div><div class="n10">2.8 GB</div></div>
+      <div class="trA"><div class="icon"><div class="ico" style="background:#6E7987">S</div></div><div class="n1">5188</div><div class="n2">steam.exe</div><div class="n3">420 MB</div><div class="n4">3.7%</div><div class="n5">1.2</div><div class="n6">96 KB/s</div><div class="n7">44 KB/s</div><div class="n8">2.1 GB</div><div class="n10">980 MB</div></div>
+      <div class="trA"><div class="icon"><div class="ico" style="background:#58A6F0">Py</div></div><div class="n1">3300</div><div class="n2">python.exe</div><div class="n3">280 MB</div><div class="n4">2.5%</div><div class="n5 mr">22.6</div><div class="n6 mg">3.2 MB/s</div><div class="n7">64 KB/s</div><div class="n8">880 MB</div><div class="n10">210 MB</div></div>
+      <div class="trA"><div class="icon"><div class="ico" style="background:#6E7987">s</div></div><div class="n1">1024</div><div class="n2">svchost.exe</div><div class="n3">190 MB</div><div class="n4">1.7%</div><div class="n5">0.8</div><div class="n6">12 KB/s</div><div class="n7">8 KB/s</div><div class="n8">1.2 GB</div><div class="n10">640 MB</div></div>
+      <div class="trA"><div class="icon"><div class="ico" style="background:#6E7987">e</div></div><div class="n1">716</div><div class="n2">explorer.exe</div><div class="n3">140 MB</div><div class="n4">1.2%</div><div class="n5">0.4</div><div class="n6">8 KB/s</div><div class="n7">4 KB/s</div><div class="n8">640 MB</div><div class="n10">1.8 GB</div></div>
+    </div>
+    <div class="stA"><div class="dotg"></div>284 进程 · 采样 2.0s · 已运行 4:12:38</div>
+  </div>
+</div>
+
+<!-- ================= 方向 B ================= -->
+<div class="dir">
+  <span class="tag tagB">方向 B · Grid 专业信息密度 <small>Sysinternals 血统 · 斑马纹 · 等宽对齐 · 弱装饰</small></span>
+  <div class="note">卡片压成 64px 紧凑条（高度 -30%）；表格行高 19px，每屏多约 5 行；分组线需自绘表格（详见文档注记）。</div>
+
+  <div class="desk deskB"><div class="taskbar">
+    <div class="ticon tstartB"></div><div class="ticon t2"></div><div class="ticon t3"></div><div class="ticon t4"></div><div class="ticon t5"></div>
+    <div class="pulse pulseB">
+      <div class="half">
+        <div class="prowB"><b class="bmg">↓</b> <b>12.4 MB/s</b></div>
+        <div class="prowB"><b class="bmo">↑</b> <b>3.1 MB/s</b></div>
+      </div>
+      <div class="half">
+        <div class="prowB">CPU <b class="bmo">62°</b> 45W 38%</div>
+        <div class="prowB">GPU <b>55°</b> 120W 12%</div>
+      </div>
+    </div>
+    <div class="clock">14:32<small>2026/02/14 周六</small></div>
+  </div></div>
+
+  <div class="win winB">
+    <div class="tbB"><h2>网络监视器</h2><span class="ver">v2.3.1</span>
+      <div class="wstatB">conn 47 · new 3<br>refresh 1.0s</div></div>
+    <div class="cardsB">
+      <div class="cardB cg"><div class="row1"><span class="lb">实时下行</span><span class="vl">12.4 <small>MB/s</small></span></div><div class="ft">peak 18.6 · 2m ago</div></div>
+      <div class="cardB co"><div class="row1"><span class="lb">实时上行</span><span class="vl">3.1 <small>MB/s</small></span></div><div class="ft">peak 5.8 · 11m ago</div></div>
+      <div class="cardB cb"><div class="row1"><span class="lb">今日下行</span><span class="vl">8.2 <small>GB</small></span></div><div class="ft">vs yesterday +12%</div></div>
+      <div class="cardB cv"><div class="row1"><span class="lb">活动连接</span><span class="vl">47</span></div><div class="ft">new 3 · closed 5</div></div>
+    </div>
+    <div class="toolB">
+      <div class="searchB">搜索进程 / PID / 远端…</div>
+      <div class="btnB sel">全部</div><div class="btnB">活跃</div><div class="btnB">静默</div>
+      <div class="sepB"></div>
+      <div class="btnB sel">实时下行<span class="arr">▼</span></div><div class="btnB">实时上行</div><div class="btnB">总下行</div><div class="btnB">总上行</div><div class="btnB">连接数</div><div class="btnB">增量</div><div class="btnB">标记</div>
+    </div>
+    <div class="tblB">
+      <div class="thB"><div class="iconB"></div><div class="nB1">PID</div><div class="nB2">进程</div><div class="nB3">↓实时</div><div class="nB4">↑实时</div><div class="nB5">↓总量</div><div class="nB6">↑总量</div><div class="nB7">连接</div><div class="nB8">Δ</div><div class="nB9">主要远端</div></div>
+      <div class="trB"><div class="iconB"><div class="icoB" style="background:#4FC8E8">W</div></div><div class="nB1">4128</div><div class="nB2">WorkBuddy.exe</div><div class="nB3 bmg">1.8M</div><div class="nB4 bmo">512K</div><div class="nB5">4.2G</div><div class="nB6">1.1G</div><div class="nB7">12</div><div class="nB8 bmg">+2.1M</div><div class="nB9">api.workbuddy.ai</div></div>
+      <div class="trB zb"><div class="iconB"><div class="icoB" style="background:#58A6F0">E</div></div><div class="nB1">8164</div><div class="nB2">msedge.exe</div><div class="nB3 bmg">4.6M</div><div class="nB4 bmo">890K</div><div class="nB5">12.8G</div><div class="nB6">2.4G</div><div class="nB7">31</div><div class="nB8 bmg">+1.2M</div><div class="nB9">www.zhihu.com</div></div>
+      <div class="trB"><div class="iconB"><div class="icoB" style="background:#57D9A3">C</div></div><div class="nB1">9032</div><div class="nB2">Code.exe</div><div class="nB3 bmg">2.2M</div><div class="nB4 bmo">340K</div><div class="nB5">6.1G</div><div class="nB6">980M</div><div class="nB7">8</div><div class="nB8 bmg">+640K</div><div class="nB9">marketplace.visualst…</div></div>
+      <div class="trB zb"><div class="iconB"><div class="icoB" style="background:#E85D5D">云</div></div><div class="nB1">7744</div><div class="nB2">云音乐.exe</div><div class="nB3 bmg">890K</div><div class="nB4 bmo">96K</div><div class="nB5">1.4G</div><div class="nB6">220M</div><div class="nB7">6</div><div class="nB8 bmg">+120K</div><div class="nB9">music.163.com</div></div>
+      <div class="trB"><div class="iconB"><div class="icoB" style="background:#57D9A3">微</div></div><div class="nB1">6210</div><div class="n2">WeChat.exe</div><div class="nB3 bmg">420K</div><div class="nB4 bmo">1.1M</div><div class="nB5">890M</div><div class="nB6">3.2G</div><div class="nB7">9</div><div class="nB8 bmg">+780K</div><div class="nB9">hkext.weixin.qq.com</div></div>
+      <div class="trB zb"><div class="iconB"><div class="icoB" style="background:#6E7987">S</div></div><div class="nB1">5188</div><div class="nB2">steam.exe</div><div class="nB3">156K</div><div class="nB4">48K</div><div class="nB5">480M</div><div class="nB6">96M</div><div class="nB7">3</div><div class="nB8">0</div><div class="nB9">media.steampowered…</div></div>
+      <div class="grpB">┄ 静默进程（Δ &lt; 10K/s，共 6 条折叠）</div>
+      <div class="trB"><div class="iconB"><div class="icoB" style="background:#58A6F0">Py</div></div><div class="nB1">3300</div><div class="nB2">python.exe</div><div class="nB3">96K</div><div class="nB4">24K</div><div class="nB5">120M</div><div class="nB6">32M</div><div class="nB7">2</div><div class="nB8 bmr">-8K</div><div class="nB9">pypi.org</div></div>
+      <div class="trB zb"><div class="iconB"><div class="icoB" style="background:#6E7987">s</div></div><div class="nB1">1024</div><div class="nB2">svchost.exe</div><div class="nB3">64K</div><div class="nB4">12K</div><div class="nB5">96M</div><div class="nB6">18M</div><div class="nB7">1</div><div class="nB8">0</div><div class="nB9">—</div></div>
+      <div class="trB"><div class="iconB"><div class="icoB" style="background:#6E7987">D</div></div><div class="nB1">888</div><div class="nB2">dwm.exe</div><div class="nB3">12K</div><div class="nB4">4K</div><div class="nB5">18M</div><div class="nB6">3M</div><div class="nB7">0</div><div class="nB8">0</div><div class="nB9">—</div></div>
+    </div>
+    <div class="stB"><span>47 conn · 3 new · refresh 1.0s · cache 214 rec</span><span>2026-02-14 14:32:07</span></div>
+  </div>
+
+  <div class="win winB">
+    <div class="tbB"><h2>机器监视器</h2><span class="ver">v2.3.1</span>
+      <div class="wstatB">cpu 62° 45W · gpu 55° 120W<br>mem 11.3/16 GB · io 3.2 MB/s</div></div>
+    <div class="cardsB">
+      <div class="cardB co"><div class="row1"><span class="lb">CPU 温度</span><span class="vl">62<small>°C</small></span></div><div class="ft">45W · load 38%</div></div>
+      <div class="cardB cb"><div class="row1"><span class="lb">GPU 温度</span><span class="vl">55<small>°C</small></span></div><div class="ft">120W · load 12%</div></div>
+      <div class="cardB cg"><div class="row1"><span class="lb">内存占用</span><span class="vl">11.3<small>GB</small></span></div><div class="ft">70.6% · avail 6.1</div></div>
+      <div class="cardB cv"><div class="row1"><span class="lb">CPU 负载</span><span class="vl">38<small>%</small></span></div><div class="ft">16C · 24T</div></div>
+      <div class="cardB cb"><div class="row1"><span class="lb">进程数</span><span class="vl">284</span></div><div class="ft">thread 3.4k · handle 128k</div></div>
+      <div class="cardB cv"><div class="row1"><span class="lb">内存合计</span><span class="vl">8.9<small>GB</small></span></div><div class="ft">all proc · top1 24.9%</div></div>
+      <div class="cardB cg"><div class="row1"><span class="lb">磁盘读取</span><span class="vl">3.2<small>MB/s</small></span></div><div class="ft">total 1.8 TB</div></div>
+      <div class="cardB co"><div class="row1"><span class="lb">磁盘写入</span><span class="vl">1.1<small>MB/s</small></span></div><div class="ft">total 640 GB</div></div>
+    </div>
+    <div class="toolB">
+      <div class="searchB">搜索进程 / PID…</div>
+      <div class="btnB sel">内存<span class="arr">▼</span></div><div class="btnB">占比</div><div class="btnB">CPU%</div><div class="btnB">读速</div><div class="btnB">写速</div><div class="btnB">累计读</div><div class="btnB">累计写</div>
+    </div>
+    <div class="tblB">
+      <div class="thB"><div class="iconB"></div><div class="nB1">PID</div><div class="nB2">进程</div><div class="nB3">内存</div><div class="nB4">占比</div><div class="nB5">CPU%</div><div class="nB6">磁盘读</div><div class="nB7">写速</div><div class="nB8">累计读</div><div class="nB9">累计写</div></div>
+      <div class="trB"><div class="iconB"><div class="icoB" style="background:#4FC8E8">W</div></div><div class="nB1">4128</div><div class="nB2">WorkBuddy.exe</div><div class="nB3">1.6 GB</div><div class="nB4">14.2%</div><div class="nB5 bmo">18.4</div><div class="nB6 bmg">2.1 MB/s</div><div class="nB7">480 KB/s</div><div class="nB8">42.1 GB</div><div class="nB9">8.4 GB</div></div>
+      <div class="trB zb"><div class="iconB"><div class="icoB" style="background:#58A6F0">E</div></div><div class="nB1">8164</div><div class="nB2">msedge.exe</div><div class="nB3">2.8 GB</div><div class="nB4">24.9%</div><div class="nB5">6.2</div><div class="nB6">860 KB/s</div><div class="nB7">210 KB/s</div><div class="nB8">18.6 GB</div><div class="nB9">3.1 GB</div></div>
+      <div class="trB"><div class="iconB"><div class="icoB" style="background:#57D9A3">C</div></div><div class="nB1">9032</div><div class="nB2">Code.exe</div><div class="nB3">1.9 GB</div><div class="nB4">16.9%</div><div class="nB5 bmo">12.7</div><div class="nB6 bmg">1.4 MB/s</div><div class="nB7">320 KB/s</div><div class="nB8">9.8 GB</div><div class="nB9">2.2 GB</div></div>
+      <div class="trB zb"><div class="iconB"><div class="icoB" style="background:#57D9A3">微</div></div><div class="nB1">6210</div><div class="nB2">WeChat.exe</div><div class="nB3">810 MB</div><div class="nB4">7.2%</div><div class="nB5">2.4</div><div class="nB6">180 KB/s</div><div class="nB7 bmo">1.1 MB/s</div><div class="nB8">6.8 GB</div><div class="nB9">12.4 GB</div></div>
+      <div class="trB"><div class="iconB"><div class="icoB" style="background:#E85D5D">云</div></div><div class="nB1">7744</div><div class="nB2">云音乐.exe</div><div class="nB3">620 MB</div><div class="nB4">5.5%</div><div class="nB5">3.1</div><div class="nB6">240 KB/s</div><div class="nB7">88 KB/s</div><div class="nB8">4.2 GB</div><div class="nB9">1.6 GB</div></div>
+      <div class="trB zb"><div class="iconB"><div class="icoB" style="background:#9A8FC4">微</div></div><div class="nB1">6420</div><div class="nB2">WeChatAppEx.exe</div><div class="nB3">540 MB</div><div class="nB4">4.8%</div><div class="nB5">4.6</div><div class="nB6">320 KB/s</div><div class="nB7">140 KB/s</div><div class="nB8">3.4 GB</div><div class="nB9">2.8 GB</div></div>
+      <div class="trB"><div class="iconB"><div class="icoB" style="background:#6E7987">S</div></div><div class="nB1">5188</div><div class="nB2">steam.exe</div><div class="nB3">420 MB</div><div class="nB4">3.7%</div><div class="nB5">1.2</div><div class="nB6">96 KB/s</div><div class="nB7">44 KB/s</div><div class="nB8">2.1 GB</div><div class="nB9">980 MB</div></div>
+      <div class="trB zb"><div class="iconB"><div class="icoB" style="background:#58A6F0">Py</div></div><div class="nB1">3300</div><div class="nB2">python.exe</div><div class="nB3">280 MB</div><div class="nB4">2.5%</div><div class="nB5 bmr">22.6</div><div class="nB6 bmg">3.2 MB/s</div><div class="nB7">64 KB/s</div><div class="nB8">880 MB</div><div class="nB9">210 MB</div></div>
+      <div class="trB"><div class="iconB"><div class="icoB" style="background:#6E7987">s</div></div><div class="nB1">1024</div><div class="nB2">svchost.exe</div><div class="nB3">190 MB</div><div class="nB4">1.7%</div><div class="nB5">0.8</div><div class="nB6">12 KB/s</div><div class="nB7">8 KB/s</div><div class="nB8">1.2 GB</div><div class="nB9">640 MB</div></div>
+      <div class="trB zb"><div class="iconB"><div class="icoB" style="background:#6E7987">e</div></div><div class="nB1">716</div><div class="nB2">explorer.exe</div><div class="nB3">140 MB</div><div class="nB4">1.2%</div><div class="nB5">0.4</div><div class="nB6">8 KB/s</div><div class="nB7">4 KB/s</div><div class="nB8">640 MB</div><div class="nB9">1.8 GB</div></div>
+    </div>
+    <div class="stB"><span>284 proc · sample 2.0s · uptime 4:12:38</span><span>2026-02-14 14:32:07</span></div>
+  </div>
+</div>
+
+</div>
+<div class="foot">PulseBar 视觉方向预览 · A「Aurora 现代仪表盘」 vs B「Grid 专业信息密度」 · 布局按 0.8 缩放，任务栏框 216×36 为真实尺寸 · 所有改动均可在纯 Win32/GDI 下实现</div>
+</div>
+</body>
+</html>
