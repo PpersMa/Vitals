@@ -35,6 +35,17 @@ run.bat
 
 运行 `make_shortcuts.py` 可在桌面和 `启动` 文件夹创建快捷方式；桌面启动即为完整流程（含 UAC）。
 
+### 打包为 exe（免 Python 环境）
+
+```bash
+pip install pyinstaller
+pyinstaller --noconfirm --noconsole --clean --name NetSpeedLite --icon app.ico netspeed_lite.py
+pyinstaller --noconfirm --noconsole --onefile --clean --name NetSpeedLiteEtw etw_collector.py
+cp NetSpeedLiteEtw.exe app.ico dist/NetSpeedLite/   # 采集器与图标放进主程序目录
+```
+
+产物约 27 MB 磁盘 / 41 MB 内存（PyInstaller bootloader 开销）。**日常建议直接源码运行**（约 30 MB 内存，其中 18 MB 是 CPython 解释器地板，无可压缩空间）；exe 版适合分发或换机部署。
+
 ## 已知限制
 
 - UAC 每次启动需确认一次，Windows 无法静默提权
@@ -49,7 +60,7 @@ run.bat
 - **Windows 11 适配**：任务栏嵌入坐标在 Win11 上未充分测试
 - **暗色/亮色主题自适应**：目前按深色主题绘制
 - **图标栏体验**：水平滚动跟随、更精细的 DPI 缩放
-- **打包**：PyInstaller 单 exe 分发，省去 Python 环境配置
+- **低内存原生重写**：Rust/C 重写可压到 1–2 MB（Python 路线的下限约 30 MB）
 
 流程很简单：Fork → 改 → 提 PR。Issue 提 bug 时请附 Windows 版本和复现步骤。
 

@@ -19,7 +19,11 @@ from ctypes import wintypes
 
 import psutil
 
-BASE = os.path.dirname(os.path.abspath(__file__))
+if getattr(sys, "frozen", False):
+    # PyInstaller onedir：配置与图标放 exe 根目录，跟着 exe 走
+    BASE = os.path.dirname(os.path.abspath(sys.executable))
+else:
+    BASE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(BASE, "config.json")
 ICON_PATH = os.path.join(BASE, "app.ico")
 
@@ -369,19 +373,25 @@ def read_etw_state():
 
 def start_etw_collector() -> str:
     """提权启动采集器。返回提示文字。"""
-    if not os.path.exists(ETW_COLLECTOR):
-        return "缺少 etw_collector.py"
     try:
         # 清掉遗留的停止标记
         try:
             os.remove(ETW_STOP)
         except Exception:
             pass
-        pyw = sys.executable.replace("python.exe", "pythonw.exe")
-        if not os.path.exists(pyw):
-            pyw = sys.executable
-        ret = shell32.ShellExecuteW(None, "runas", pyw,
-                                    f'"{ETW_COLLECTOR}"', BASE, 0)
+        if getattr(sys, "frozen", False):
+            exe = os.path.join(BASE, "NetSpeedLiteEtw.exe")
+            if not os.path.exists(exe):
+                return "缺少 NetSpeedLiteEtw.exe"
+            ret = shell32.ShellExecuteW(None, "runas", exe, "", BASE, 0)
+        else:
+            if not os.path.exists(ETW_COLLECTOR):
+                return "缺少 etw_collector.py"
+            pyw = sys.executable.replace("python.exe", "pythonw.exe")
+            if not os.path.exists(pyw):
+                pyw = sys.executable
+            ret = shell32.ShellExecuteW(None, "runas", pyw,
+                                        f'"{ETW_COLLECTOR}"', BASE, 0)
         if int(ret) <= 32:
             return f"启动失败，错误码 {ret}"
         return "已请求管理员权限"
@@ -652,11 +662,15 @@ class App:
         self.icon_default = self._default_icon()
         self.update_table()
 
+        # 托盘图标必须在 attach_bar 之前注册：窗口还是顶层时 Shell_NotifyIconW
+        # 是 15ms 级快调用；先 SetParent 进 Shell_TrayWnd 再注册会触发 Explorer
+        # 跨进程同步消息死锁，卡到系统超时（实测 3~7 秒）。
+        self.setup_tray(hicon)
+
         if self.cfg.get("embedded", True):
             self.embedded = self.attach_bar()
         if not self.embedded:
             self.place_bar_float()
-        self.setup_tray(hicon)
         self.monitor.sample()
         user32.SetTimer(self.hwnd_bar, 1, int(float(self.cfg.get("interval", 1.0)) * 1000), None)
         user32.ShowWindow(self.hwnd_bar, SW_SHOW)

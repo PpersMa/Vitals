@@ -3,3 +3,6 @@ __pycache__/
 _bak_*
 _legacy_*
 .gitignore.bak
+build/
+dist/
+*.spec
