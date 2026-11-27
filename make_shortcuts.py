@@ -5,9 +5,17 @@ import sys
 from ctypes import wintypes, POINTER, c_void_p, c_wchar_p, c_int
 
 BASE = os.path.dirname(os.path.abspath(__file__))
-PYW = r"C:\Python313\pythonw.exe"
-if not os.path.exists(PYW):
-    PYW = r"C:\Windows\pyw.exe"
+# 优先用打包好的 exe（免 Python 环境）；dist 里没有时回退源码模式
+EXE = os.path.join(BASE, "dist", "NetSpeedLite", "NetSpeedLite.exe")
+if os.path.exists(EXE):
+    TARGET, ARGS, WORKDIR, ICON = EXE, "", os.path.join(BASE, "dist", "NetSpeedLite"), \
+        os.path.join(BASE, "dist", "NetSpeedLite", "app.ico")
+else:
+    PYW = r"C:\Python313\pythonw.exe"
+    if not os.path.exists(PYW):
+        PYW = r"C:\Windows\pyw.exe"
+    TARGET, ARGS, WORKDIR, ICON = PYW, os.path.join(BASE, "netspeed_lite.py"), BASE, \
+        os.path.join(BASE, "app.ico")
 
 
 class GUID(ctypes.Structure):
@@ -82,7 +90,6 @@ if __name__ == "__main__":
     startup = special_folder(7)    # CSIDL_STARTUP
     for folder in (desktop, startup):
         out = os.path.join(folder, "NetSpeedLite.lnk")
-        make_lnk(out, PYW, os.path.join(BASE, "netspeed_lite.py"), BASE,
-                 os.path.join(BASE, "app.ico"), "NetSpeed Lite")
+        make_lnk(out, TARGET, ARGS, WORKDIR, ICON, "NetSpeed Lite")
         size = os.path.getsize(out)
-        print(f"Created: {out} ({size} bytes)")
+        print(f"Created: {out} ({size} bytes) -> {TARGET}")

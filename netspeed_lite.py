@@ -241,9 +241,11 @@ C_ORANGE = 0x23A6F5    # #F5A623
 C_TEXT = 0xF5EDD8      # #E8EDF5
 C_SUB = 0xA6948A       # #8A94A6
 C_LINE = 0x4A4238      # #38424A
+C_BLUE = 0xF0B05A      # #5AB0F0
+C_PURPLE = 0xC89A6E    # #6E9AC8
 
 BAR_W, BAR_H = 78, 36
-DETAIL_W, DETAIL_H = 1080, 590
+DETAIL_W, DETAIL_H = 1080, 620
 TABLE_X, TABLE_W = 42, 1008   # 左侧 22px 留给进程图标栏
 
 # 原生 Edit 控件：表格可选中复制，搜索框实时筛选
@@ -264,7 +266,7 @@ ID_SORT_BASE = 200
 SORT_KEYS = (("down", "↓实时"), ("up", "↑实时"),
              ("total_down", "↓总量"), ("total_up", "↑总量"),
              ("n", "连接"), ("name", "进程"), ("pid", "PID"))
-SORT_X, SORT_Y, SORT_W, SORT_H, SORT_GAP = 520, 188, 76, 24, 2
+SORT_X, SORT_Y, SORT_W, SORT_H, SORT_GAP = 530, 179, 74, 26, 2
 BS_PUSHBUTTON = 0
 WM_CTLCOLORBTN = 0x0135
 
@@ -603,7 +605,8 @@ class App:
         self.fonts["table"] = self._font(13, 400, "Consolas")
         self.fonts["search"] = self._font(13, 400, "Microsoft YaHei UI")
         for key, color in (("bg", C_BG), ("card", C_CARD), ("card2", C_CARD2),
-                           ("line", C_LINE), ("green", C_GREEN)):
+                           ("line", C_LINE), ("green", C_GREEN),
+                           ("orange", C_ORANGE), ("blue", C_BLUE), ("purple", C_PURPLE)):
             self.brushes[key] = CreateSolidBrush(color)
 
         proc = WNDPROC(self.wndproc)
@@ -628,15 +631,21 @@ class App:
         except Exception:
             pass
 
-        # 原生 Edit：表格可选中复制；搜索框输入即时筛选
+        # 原生 Edit：表格可选中复制；搜索框输入即时筛选（cue banner 替代外置标签）
         self.hwnd_search = CreateWindowExW(
             WS_EX_CLIENTEDGE, "Edit", "", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
-            104, 188, 400, 24, self.hwnd_detail, ctypes.c_void_p(ID_SEARCH), hinst, None)
+            20, 179, 336, 26, self.hwnd_detail, ctypes.c_void_p(ID_SEARCH), hinst, None)
+        _api(uxtheme, "SetWindowTheme",
+             [HWND, wintypes.LPCWSTR, wintypes.LPCWSTR], ctypes.c_long)(
+                 self.hwnd_search, "", "")
+        EM_SETCUEBANNER = 0x1501
+        cue = ctypes.cast(ctypes.c_wchar_p("搜索进程名 / PID / IP"), ctypes.c_void_p).value or 0
+        user32.SendMessageW(self.hwnd_search, EM_SETCUEBANNER, 1, cue)
         self.hwnd_table = CreateWindowExW(
             WS_EX_CLIENTEDGE, "Edit", "",
             WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL
             | WS_VSCROLL | WS_HSCROLL,
-            TABLE_X, 226, TABLE_W, 292, self.hwnd_detail, ctypes.c_void_p(ID_TABLE), hinst, None)
+            TABLE_X, 220, TABLE_W, 320, self.hwnd_detail, ctypes.c_void_p(ID_TABLE), hinst, None)
         user32.SendMessageW(self.hwnd_search, WM_SETFONT, self.fonts["search"], 1)
         user32.SendMessageW(self.hwnd_table, WM_SETFONT, self.fonts["table"], 1)
         # 排序按钮：禁用视觉样式后由 WM_CTLCOLORBTN 上深色，避免 Win10 灰按钮割裂
@@ -847,12 +856,13 @@ class App:
         gdi32.SetBkMode(hdc, TRANSPARENT)
         m, c = self.monitor, self.conns
 
-        # 标题
+        # 标题区：左标题，右状态（ETW 运行状态比装饰性小字更有用）
         self._text(hdc, 20, 16, "网络活动监视器", C_TEXT, "title")
-        self._text(hdc, 800, 28, "NETSPEED LITE · ETW 精确视图", C_SUB, "note")
+        self._text(hdc, 706, 30, c.etw_status or "ETW 未启用",
+                   C_GREEN if c.etw else C_SUB, "note")
         user32.FillRect(hdc, ctypes.byref(self._rect(20, 58, 1060, 60)), self.brushes["line"])
 
-        # 四张指标卡（等分铺满 1040px）
+        # 四张指标卡：等宽 248 / 间距 16 / 顶条四色统一
         etw = getattr(c, "etw", None) or {}
         if etw:
             et = etw.get("totals", {})
@@ -861,32 +871,30 @@ class App:
             g_down = sum(v[0] for v in pairs)
             g_up = sum(v[1] for v in pairs)
             total_value = f"{format_bytes(g_down)} / {format_bytes(g_up)}"
-            total_label = "累计 D/U · " + (etw.get("since", "")[-8:] or "授权")
+            total_label = "累计 D/U · 自 " + (etw.get("since", "")[-8:] or "授权")
         else:
             total_value = f"{format_bytes(m.total_down)} / {format_bytes(m.total_up)}"
             total_label = "累计 D/U · 本次运行"
         cards = [
-            (20, "实时下载", format_speed(m.down), C_GREEN),
-            (280, "实时上传", format_speed(m.up), C_ORANGE),
-            (540, "峰值 D / U", f"{speed_short(m.peak_down)} / {speed_short(m.peak_up)}", C_TEXT),
-            (800, total_label, total_value, C_TEXT),
+            ("实时下载", format_speed(m.down), C_GREEN, "green"),
+            ("实时上传", format_speed(m.up), C_ORANGE, "orange"),
+            ("峰值 D / U", f"{speed_short(m.peak_down)} / {speed_short(m.peak_up)}", C_TEXT, "blue"),
+            (total_label, total_value, C_TEXT, "purple"),
         ]
-        for x, label, value, color in cards:
-            self._card(hdc, x, 72, x + 244, 160)
-            user32.FillRect(hdc, ctypes.byref(self._rect(x, 72, x + 34, 75)),
-                            self.brushes["green"] if color == C_GREEN else self.brushes["card2"])
-            self._text(hdc, x + 14, 86, label, C_SUB, "note")
-            self._text(hdc, x + 14, 112, value, color, "num" if x < 540 else "head")
+        for i, (label, value, color, bar_key) in enumerate(cards):
+            x = 20 + i * 264
+            self._card(hdc, x, 72, x + 248, 164)
+            user32.FillRect(hdc, ctypes.byref(self._rect(x, 72, x + 248, 75)),
+                            self.brushes[bar_key])
+            self._text(hdc, x + 14, 88, label, C_SUB, "note")
+            self._text(hdc, x + 14, 114, value, color, "num" if i < 2 else "head")
 
-        # 搜索框标签（表格本体是原生 Edit，可选中复制）
-        self._text(hdc, 20, 194, "搜索", C_SUB, "note")
-        user32.FillRect(hdc, ctypes.byref(self._rect(20, 520, 1060, 521)), self.brushes["line"])
-        self._text(hdc, 20, 528,
+        # 搜索行：cue banner 在框内提示，排序按钮右缘与表格对齐
+        user32.FillRect(hdc, ctypes.byref(self._rect(20, 552, 1060, 553)), self.brushes["line"])
+        self._text(hdc, 20, 561,
                    f"连接 {c.total_conn} · 进程 {c.total_pid} · 刷新 {float(self.cfg.get('interval', 1.0)):g}s · 更新 {m.updated}",
                    C_SUB, "note")
-        self._text(hdc, 560, 528, c.etw_status,
-                   C_GREEN if c.etw else C_SUB, "note")
-        user32.FillRect(hdc, ctypes.byref(self._rect(40, 226, 41, 518)),
+        user32.FillRect(hdc, ctypes.byref(self._rect(40, 220, 41, 540)),
                         self.brushes["line"])
         self.paint_icons(hdc)
 
@@ -945,10 +953,8 @@ class App:
         lines.extend([
             "",
             f"{self.conns.etw_status} · {sort_tag}",
-            f"累计自 {since_txt}（开机/授权起，跨重启连续；托盘菜单可重置）",
-            "连接数=该进程持有的 TCP/UDP 端点数（本机端口 ↔ 远端IP:端口 的成对组合），不是网站数也不是网速。",
-            "↓/↑实时与总量来自 ETW 内核网络事件（需管理员）；未启用时显示 -。EXT=公网远端，NEW=本秒新端点。",
-            "左侧为进程 exe 图标（系统进程取不到时用默认图标）；水平滚动时图标栏不跟随。",
+            f"累计自 {since_txt}（跨重启连续；托盘菜单可重置）· 连接数 = TCP/UDP 端点对数，不是网速",
+            "EXT=公网远端 NEW=本秒新端点 · ↓/↑实时与总量来自 ETW（需管理员），未启用显示 -",
         ])
         self.icon_rows = ([None, None]
                           + [self.get_proc_icon(r["pid"], r["name"]) for r in rows])
