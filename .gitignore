@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+_bak_*
+_legacy_*
+.gitignore.bak
