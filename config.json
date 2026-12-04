@@ -4,5 +4,8 @@
   "offset": [
     2316,
     1364
-  ]
+  ],
+  "temp_warm": 60,
+  "temp_hot": 70,
+  "temp_crit": 85
 }

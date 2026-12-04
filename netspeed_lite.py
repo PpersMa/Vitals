@@ -203,6 +203,7 @@ _api(user32, "SetWindowPos", [HWND, HWND, ctypes.c_int, ctypes.c_int, ctypes.c_i
 _api(user32, "EnumChildWindows", [HWND, WNDENUMPROC, LPARAM], wintypes.BOOL)
 _api(user32, "GetClassNameW", [HWND, wintypes.LPCWSTR, ctypes.c_int], ctypes.c_int)
 _api(user32, "FindWindowW", [wintypes.LPCWSTR, wintypes.LPCWSTR], HWND)
+_api(user32, "FindWindowExW", [HWND, HWND, wintypes.LPCWSTR, wintypes.LPCWSTR], HWND)
 _api(user32, "LoadImageW", [HINSTANCE, wintypes.LPCWSTR, wintypes.UINT,
                             ctypes.c_int, ctypes.c_int, wintypes.UINT], HICON)
 _api(kernel32, "GetModuleHandleW", [wintypes.LPCWSTR], HINSTANCE)
@@ -424,15 +425,20 @@ def _card_foot(label: str) -> str:
     return CARD_FOOTNOTES.get(label, "")
 
 
-def temp_color4(v):
-    """温度四档色阶：<60 TEXT、60–70 黄、70–85 ORG、≥85 RED。"""
+def temp_color4(v, cfg=None):
+    """温度四档色阶，阈值由 config.json 的 temp_warm/temp_hot/temp_crit 决定。
+    默认 60/70/85；传入 cfg 时按其阈值分档，超临界档用 RED。"""
     if v is None:
         return C_TEXT
-    if v >= 85:
+    c = cfg or {}
+    warm = float(c.get("temp_warm", 60))
+    hot = float(c.get("temp_hot", 70))
+    crit = float(c.get("temp_crit", 85))
+    if v >= crit:
         return C_RED
-    if v >= 70:
+    if v >= hot:
         return C_ORANGE
-    if v >= 60:
+    if v >= warm:
         return C_YELLOW
     return C_TEXT
 
@@ -496,7 +502,8 @@ def fmt_bytes_c(total) -> str:
 
 
 def load_config() -> dict:
-    cfg = {"interval": 1.0, "nic": "全部网卡", "offset": None, "embedded": True}
+    cfg = {"interval": 1.0, "nic": "全部网卡", "offset": None, "embedded": True,
+           "temp_warm": 60, "temp_hot": 70, "temp_crit": 85}
     try:
         with open(CONFIG_PATH, "r", encoding="utf-8") as f:
             cfg.update(json.load(f))
@@ -1069,6 +1076,45 @@ class App:
                 self._proc_wake.wait(1.0)       # 不可见时低频轮询可见性
             self._proc_wake.clear()
 
+    def _tray_layout(self, tray, tr):
+        """求状态框在任务栏上的屏幕 x：硬边界 = 通知区 ^ 折叠按钮左缘。
+        图标增减只改变 ^ 按钮位置，状态框跟着让位，永不覆盖它。
+        返回 (x_screen, 边界值)；边界值用于每秒检测是否该重定位。"""
+        # 精确定位通知区容器与 ^ 折叠按钮（Win10/11 类名 Button + 父 TrayNotifyWnd）
+        notify = user32.FindWindowExW(tray, None, "TrayNotifyWnd", None)
+        btn = None
+        nrect = RECT()
+        if notify and user32.IsWindowVisible(notify):
+            btn = user32.FindWindowExW(notify, None, "Button", None)
+            user32.GetWindowRect(notify, ctypes.byref(nrect))
+        if btn and user32.IsWindowVisible(btn):
+            br = RECT()
+            user32.GetWindowRect(btn, ctypes.byref(br))
+            boundary = br.left          # ^ 按钮左缘：状态框右缘不得越过
+        elif notify and user32.IsWindowVisible(notify):
+            boundary = nrect.left       # 退化：通知区整体左缘
+        else:
+            # 最后兜底：枚举右侧可见子窗口，保留旧行为
+            sw = GetSystemMetrics(0)
+            lefts = []
+
+            @WNDENUMPROC
+            def collect(h, _):
+                if h == self.hwnd_bar or not user32.IsWindowVisible(h):
+                    return True
+                r = RECT()
+                user32.GetWindowRect(h, ctypes.byref(r))
+                if (r.top >= tr.top - 2 and r.bottom <= tr.bottom + 2
+                        and r.left > tr.left + sw // 3
+                        and (r.right - r.left) >= 12 and (r.bottom - r.top) >= 12):
+                    lefts.append(r.left)
+                return True
+
+            user32.EnumChildWindows(tray, collect, 0)
+            boundary = min(lefts) if lefts else tr.right - 300
+        x_screen = max(tr.left, min(boundary - BAR_W - 6, tr.right - BAR_W))
+        return int(x_screen), int(boundary)
+
     def attach_bar(self) -> bool:
         """把状态框挂进 Explorer 任务栏；跨进程 SetParent，坐标相对父窗口。"""
         tray = user32.FindWindowW("Shell_TrayWnd", None)
@@ -1076,27 +1122,8 @@ class App:
             return False
         tr = RECT()
         user32.GetWindowRect(tray, ctypes.byref(tr))
-        sw = GetSystemMetrics(0)
-        lefts = []
-
-        @WNDENUMPROC
-        def collect(h, _):
-            if h == self.hwnd_bar or not user32.IsWindowVisible(h):
-                return True
-            r = RECT()
-            user32.GetWindowRect(h, ctypes.byref(r))
-            if (r.top >= tr.top - 2 and r.bottom <= tr.bottom + 2
-                    and r.left > tr.left + sw // 3
-                    and (r.right - r.left) >= 12 and (r.bottom - r.top) >= 12):
-                lefts.append(r.left)
-            return True
-
-        user32.EnumChildWindows(tray, collect, 0)
-        if lefts:
-            x_screen = min(lefts) - BAR_W - 6
-        else:
-            x_screen = tr.right - 300
-        x_screen = max(tr.left, min(x_screen, tr.right - BAR_W))
+        x_screen, boundary = self._tray_layout(tray, tr)
+        self.bar_boundary = boundary
         y_rel = max(0, (tr.bottom - tr.top - BAR_H) // 2)
 
         old_style = user32.GetWindowLongW(self.hwnd_bar, GWL_STYLE) & 0xFFFFFFFF
@@ -1171,20 +1198,30 @@ class App:
             user32.FillRect(hdc, ctypes.byref(self._rect(NET_SPLIT + 1, 0, BAR_W, BAR_H)),
                             self.brushes["card"])
         gdi32.SetBkMode(hdc, TRANSPARENT)
-        # 左半：网络
-        gdi32.SelectObject(hdc, self.fonts["bar"])
+        # 左半：网络。标签左对齐，数值 Consolas 右对齐到 NET_SPLIT-6，
+        # 列宽固定 ⇒ 数值位数变化时标签不抖、单位列稳定。
         d, u = speed_short(self.monitor.down), speed_short(self.monitor.up)
-        gdi32.SetTextColor(hdc, C_GREEN)
-        gdi32.TextOutW(hdc, 5, 2, f"↓{d}", len(f"↓{d}"))
-        gdi32.SetTextColor(hdc, C_ORANGE)
-        gdi32.TextOutW(hdc, 5, 19, f"↑{u}", len(f"↑{u}"))
+        gdi32.SelectObject(hdc, self.fonts["note"])
+        gdi32.SetTextColor(hdc, C_SUB)
+        gdi32.TextOutW(hdc, 5, 2, "↓", 1)
+        gdi32.TextOutW(hdc, 5, 19, "↑", 1)
+        gdi32.SelectObject(hdc, self.fonts["bar"])
+        self._bar_num(hdc, NET_SPLIT - 6, 1, d, C_GREEN)
+        self._bar_num(hdc, NET_SPLIT - 6, 18, u, C_ORANGE)
         # 分隔线
         user32.FillRect(hdc, ctypes.byref(self._rect(NET_SPLIT, 5, NET_SPLIT + 1, BAR_H - 5)),
                         self.brushes["line"])
         self._bar_machine(hdc)
 
+    def _bar_num(self, hdc, x_right, y, text, color):
+        """状态框数字右对齐：宽度实测后左移，不靠猜字符宽。"""
+        sz = SIZE()
+        GetTextExtentPoint32W(hdc, text, len(text), ctypes.byref(sz))
+        gdi32.SetTextColor(hdc, color)
+        gdi32.TextOutW(hdc, int(x_right - sz.cx), y, text, len(text))
+
     def _bar_machine(self, hdc):
-        """右半：机器温度/功率/负载。采集器未运行时显示 '-'，不影响网络半区。"""
+        """右半：机器温度/功率/负载。温度数字单独按阈值着色，其余次级色。"""
         m = (self.machine or {}).get("sensors") or {}
 
         def fmt_t(v):
@@ -1196,13 +1233,27 @@ class App:
         def fmt_l(v):
             return "-" if v is None else f"{v:.0f}%"
 
+        # 三段定宽列：标签 22px / 温度 30px / 功率 32px / 负载 28px
+        x_label = NET_SPLIT + 6
+        x_temp, x_pow, x_load = NET_SPLIT + 28, NET_SPLIT + 58, NET_SPLIT + 90
         gdi32.SelectObject(hdc, self.fonts["note"])
-        cpu = f"CPU {fmt_t(m.get('cpu_temp'))} {fmt_p(m.get('cpu_power'))} {fmt_l(m.get('cpu_load'))}"
-        gpu = f"GPU {fmt_t(m.get('gpu_temp'))} {fmt_p(m.get('gpu_power'))} {fmt_l(m.get('gpu_load'))}"
-        gdi32.SetTextColor(hdc, temp_color4(m.get("cpu_temp")))
-        gdi32.TextOutW(hdc, NET_SPLIT + 6, 3, cpu, len(cpu))
-        gdi32.SetTextColor(hdc, temp_color4(m.get("gpu_temp")))
-        gdi32.TextOutW(hdc, NET_SPLIT + 6, 19, gpu, len(gpu))
+        for i, key in enumerate(("cpu", "gpu")):
+            y = 3 + i * 16
+            prefix = key.upper()
+            temp = m.get(key + "_temp")
+            gdi32.SetTextColor(hdc, C_SUB)
+            gdi32.TextOutW(hdc, x_label, y, prefix, len(prefix))
+            # 温度列：只有它随阈值变色
+            gdi32.SetTextColor(hdc, temp_color4(temp, self.cfg))
+            t = fmt_t(temp)
+            gdi32.TextOutW(hdc, x_temp, y, t, len(t))
+            # 功率 / 负载列：固定次级色，不随温度跳色
+            gdi32.SetTextColor(hdc, C_TEXT)
+            p = fmt_p(m.get(key + "_power"))
+            gdi32.TextOutW(hdc, x_pow, y, p, len(p))
+            gdi32.SetTextColor(hdc, C_SUB)
+            l = fmt_l(m.get(key + "_load"))
+            gdi32.TextOutW(hdc, x_load, y, l, len(l))
 
     def _text(self, hdc, x, y, text, color, font):
         gdi32.SetTextColor(hdc, color)
@@ -1381,9 +1432,9 @@ class App:
                    else f"{ram_used:.1f} GB" + (f" / {ram_total:.1f} GB · {ram_load:.0f}%" if ram_total else ""))
         return [
             ("CPU 温度 / 功率", f"{ft(cpu_t)} / {fp(m2.get('cpu_power'))}",
-             temp_color4(cpu_t), "green"),
+             temp_color4(cpu_t, self.cfg), "green"),
             ("GPU 温度 / 功率", f"{ft(gpu_t)} / {fp(m2.get('gpu_power'))}",
-             temp_color4(gpu_t), "orange"),
+             temp_color4(gpu_t, self.cfg), "orange"),
             ("负载 CPU / GPU", f"{fl(m2.get('cpu_load'))} / {fl(m2.get('gpu_load'))}", C_TEXT, "blue"),
             ("内存 已用 / 总", ram_txt, C_TEXT, "purple"),
         ]
@@ -1999,8 +2050,20 @@ class App:
         if msg == WM_CREATE:
             return 0
         if msg == WM_TIMER:
-            if self.embedded and (not user32.IsWindow(self.tray_hwnd)
-                                  or user32.GetParent(self.hwnd_bar) != self.tray_hwnd):
+            if self.embedded and user32.IsWindow(self.tray_hwnd) \
+                    and user32.GetParent(self.hwnd_bar) == self.tray_hwnd:
+                tr = RECT()
+                user32.GetWindowRect(self.tray_hwnd, ctypes.byref(tr))
+                x_screen, boundary = self._tray_layout(self.tray_hwnd, tr)
+                if boundary != getattr(self, "bar_boundary", None):
+                    # 托盘图标增减 ⇒ ^ 按钮移位 ⇒ 状态框自动让位
+                    self.bar_boundary = boundary
+                    y_rel = max(0, (tr.bottom - tr.top - BAR_H) // 2)
+                    user32.MoveWindow(self.hwnd_bar, int(x_screen - tr.left),
+                                      int(y_rel), BAR_W, BAR_H, True)
+                    user32.InvalidateRect(self.hwnd_bar, None, True)
+            elif self.embedded and (not user32.IsWindow(self.tray_hwnd)
+                                    or user32.GetParent(self.hwnd_bar) != self.tray_hwnd):
                 if not self.attach_bar():
                     self.detach_bar()
             self.refresh()
