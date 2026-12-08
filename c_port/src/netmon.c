@@ -588,6 +588,7 @@ static const WCHAR *Pb_LookupName(DWORD pid, WCHAR *buf, int cch)
         HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
         WCHAR full[MAX_PATH];
         DWORD len = MAX_PATH;
+        DWORD oerr = 0;
         const WCHAR *base = NULL;
         if (hp) {
             if (QueryFullProcessImageNameW(hp, 0, full, &len)) {
@@ -596,14 +597,19 @@ static const WCHAR *Pb_LookupName(DWORD pid, WCHAR *buf, int cch)
                 base = full + k + 1;
             }
             CloseHandle(hp);
+        } else {
+            oerr = GetLastError();   /* 必须在任何其他调用覆盖前取 */
         }
         if (base && base[0]) {
             wcsncpy(buf, base, cch - 1); buf[cch - 1] = 0;
-        } else if (hp) {
-            /* 拿到句柄但读不到路径 = 系统/受保护进程（PID 4、System 等）。
-               旧版显示裸 "?"，一屏几个问号像列表坏了；改成显示 PID 至少能认行。 */
+        } else if (hp || oerr == ERROR_ACCESS_DENIED) {
+            /* 拿到句柄读不到路径，或 OpenProcess 报 5 权限不足 = 进程活着但受保护
+               （System / svchost / 一切提权进程）。旧版这里一律写 "(已退出)"，
+               与 Pb_IsAlive 把 err=5 当活的判定直接打架 —— 名字说已退出、
+               筛选说活跃，于是"已退出"分类永远是空的。这是假分类的根因。 */
             swprintf(buf, cch, L"PID:%lu", (unsigned long)pid);
         } else {
+            /* oerr==87 ERROR_INVALID_PARAMETER 或其它：PID 确实不存在 */
             wcscpy(buf, L"(已退出)");
         }
     }

@@ -190,6 +190,7 @@ typedef struct PbEtwSnap {
     PbEtwRow *rows;
     int      n, cap;
     long     calls;           /* dbg[6] = 回调入口次数；0 = 采集器一起事件都没收到 */
+    int      srcEstats;       /* "src":"estats" —— 走的 ESTATS 备用源（仅 TCP，非 ETW） */
     ULONGLONG seenTick;       /* 主程序读到它的本机 tick：5s 过期判据用这个，不用 HH:MM:SS */
 } PbEtwSnap;
 

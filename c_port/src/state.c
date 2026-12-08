@@ -387,6 +387,9 @@ int Pb_EtwRead(PbEtwSnap *out)
         }
     }
     out->enabled = Pb_JsonFieldBool(buf, "enabled", 0) ? TRUE : FALSE;
+    /* "src":"estats" —— 采集器已从 ETW 降级到 GetPerTcpConnectionEStats（仅 TCP）。
+       不解析这条，UI 会一边显示"未返回事件"一边又有数，自相矛盾。 */
+    out->srcEstats = (strstr(buf, "\"src\":\"estats\"") != NULL);
     /* seenTick 语义 = "该帧的生成时刻"，由文件年龄反推，供调用方判 5s 过期 */
     out->seenTick = GetTickCount64() - (ULONGLONG)ageMs;
     if (!out->enabled) { free(buf); return PB_ETW_DISABLED; }

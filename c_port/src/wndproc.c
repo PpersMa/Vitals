@@ -297,7 +297,7 @@ void Pb_RowMenuShow(PbApp *app, PbPane *pane, int viewRow, POINT pt)
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuW(menu, MF_STRING | (path[0] ? 0U : MF_GRAYED),
                 PB_ROW_MENU_OPEN, L"打开文件所在位置");
-    AppendMenuW(menu, MF_STRING, PB_ROW_MENU_TASKMGR, L"任务管理器");
+    AppendMenuW(menu, MF_STRING, PB_ROW_MENU_TASKMGR, L"任务管理器\x2026（复制 PID 并打开）");
     /* wf.msc 是整机规则表，没法定位到某一条；这项只是带着 pid 跳过去，
        文案里写清"需管理员权限"，不让用户以为能一步跳到该进程的规则行。 */
     AppendMenuW(menu, MF_STRING, PB_ROW_MENU_FW, L"该进程防火墙规则\x2026");
@@ -328,7 +328,62 @@ void Pb_RowMenuShow(PbApp *app, PbPane *pane, int viewRow, POINT pt)
                      (unsigned long)hr);
         }
     } else if (cmd == PB_ROW_MENU_TASKMGR) {
-        ShellExecuteW(NULL, L"open", L"taskmgr.exe", NULL, NULL, SW_SHOWNORMAL);
+        /* 任务管理器定位：先认清能力边界（2026-12-08 实测这台 Win10 19045）：
+           - taskmgr 没有任何命令行 PID 参数（微软从未提供）；
+           - Win10 任务管理器也没有搜索框（搜索是 Win11 22H2 才加的）。
+           所以"打开就精确选中该 PID"在 Win10 + 原版 taskmgr 上不存在可行路径。
+           能做的最好两档：
+             1) 装了 Process Explorer（Sysinternals）→ procexp /select <pid> 真定位；
+             2) 没装 → 把 PID 复制到剪贴板再打开任务管理器，用户 Ctrl+F 或按 PID 排序即到。
+           不做 UI 自动化硬塞：Win10 taskmgr 是提权 + 自绘列表，模拟输入会被 UIPI 挡，
+           且版本一变就坏，属于"看着高级实际不可靠"的路子。 */
+        {
+            const WCHAR *pe[] = {
+                L"C:\\Program Files\\SysinternalsSuite\\procexp64.exe",
+                L"C:\\Program Files\\SysinternalsSuite\\procexp.exe",
+                L"C:\\Program Files (x86)\\SysinternalsSuite\\procexp.exe",
+                L"C:\\Program Files\\Sysinternals\\procexp64.exe",
+                L"C:\\Windows\\procexp.exe"
+            };
+            int k, hit = 0;
+            for (k = 0; k < (int)(sizeof(pe) / sizeof(pe[0])); ++k) {
+                if (GetFileAttributesW(pe[k]) == INVALID_FILE_ATTRIBUTES) continue;
+                {
+                    WCHAR arg[64];
+                    swprintf(arg, 64, L"/select %lu", (unsigned long)pid);
+                    ShellExecuteW(NULL, L"open", pe[k], arg, NULL, SW_SHOWNORMAL);
+                }
+                hit = 1;
+                break;
+            }
+            if (!hit) {
+                /* 复制 PID：用户切到任务管理器后直接 Ctrl+F（Win11）/ 点 PID 列排序（Win10） */
+                WCHAR num[24];
+                int n = swprintf(num, 24, L"%lu", (unsigned long)pid);
+                HGLOBAL hm = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)(n + 1) * sizeof(WCHAR));
+                BOOL copied = FALSE;
+                if (hm) {
+                    WCHAR *p = (WCHAR *)GlobalLock(hm);
+                    if (p) {
+                        memcpy(p, num, (size_t)(n + 1) * sizeof(WCHAR));
+                        GlobalUnlock(hm);
+                        if (OpenClipboard(pane->hwnd)) {
+                            EmptyClipboard();
+                            copied = SetClipboardData(CF_UNICODETEXT, hm) != NULL;
+                            CloseClipboard();
+                        }
+                        if (!copied) GlobalFree(hm);
+                    } else GlobalFree(hm);
+                }
+                ShellExecuteW(NULL, L"open", L"taskmgr.exe", NULL, NULL, SW_SHOWNORMAL);
+                wcscpy(app->copyMsg, copied
+                       ? L"已复制 PID \x00B7 任务管理器里 Ctrl+F 粘贴，或按 PID 列排序"
+                       : L"已打开任务管理器 \x00B7 请按 PID 列排序查找");
+                app->copyMsgTick = GetTickCount64();
+            }
+            Pb_Trace(L"row menu taskmgr: pid=%lu via=%s", (unsigned long)pid,
+                     hit ? L"procexp" : L"taskmgr+clip");
+        }
     } else if (cmd == PB_ROW_MENU_FW) {
         /* 不再只跳 wf.msc 主界面：自己按 ApplicationName 枚举这个 exe 的规则。
            读规则不需要管理员；只有真正改规则才要。 */

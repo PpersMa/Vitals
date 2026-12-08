@@ -25,9 +25,12 @@
 */
 #define _WIN32_WINNT 0x0601
 #define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>      /* 必须在 windows.h 之前，否则 iphlpapi 里 winsock 类型冲突 */
 #include <windows.h>
 #include <evntrace.h>
 #include <evntcons.h>
+#include <iphlpapi.h>      /* GetExtendedTcpTable：ESTATS 备用源的连接枚举 */
+#include <tcpestats.h>     /* TCP_ESTATS_DATA_RW_v0 / ROD_v0 结构体 */
 #include <stdio.h>
 #include <stdlib.h>
 #include <shellapi.h>
@@ -108,6 +111,143 @@ static Slot *SlotOf(DWORD pid, int create)
     return NULL;
 }
 
+/* ---------- ESTATS 备用源：TCP 每连接字节计数 ----------
+   背景（2026-12-08 真机实测）：本机 Kernel-Network 提供者全程零事件，ETW 路径
+   拿不到任何每进程流量。GetPerTcpConnectionEStats 能直接读每条 TCP 连接的收发
+   字节数，不依赖 ETW，是这台机器唯一能出真数的口子。
+   代价与边界（必须写清，别当成 ETW 的等价替代）：
+     - SetPerTcpConnectionEStats 需要管理员权限 → 只能放在这个提权采集器里；
+     - 只覆盖 TCP，UDP/TCPv6 拿不到（GetExtendedTcpTable 只枚举 AF_INET）；
+     - 字节数只在「统计开启后」才有值，连接建立前的流量不计；
+     - 连接关闭后该连接的计数消失，所以按秒差分累加，关闭前的已计部分不丢。
+   与 ETW 的互斥：一旦切到 ESTATS（g_srcMode=1），OnEvent 直接返回，绝不双计。 */
+typedef struct {
+    DWORD   la, ra;      /* 本地/远端地址 */
+    WORD    lp, rp;      /* 本地/远端端口（网络序，原样比较即可） */
+    DWORD   pid;
+    ULONG64 in, out;     /* 上次读到的累计字节 */
+    ULONGLONG tick;      /* 最后见到时刻，用于淘汰消失的连接 */
+    int     enabled;     /* 已成功 Set 过（每连接只开一次，防重复 Set 重置累计） */
+    int     baseline;    /* 首帧只记基线，不计增量 */
+} EstConn;
+#define EST_MAX 512
+static EstConn g_est[EST_MAX];
+static int     g_estN = 0;
+static volatile LONG g_srcMode = 0;   /* 0=ETW  1=ESTATS 备用源 */
+static LONG    g_estOk = 0, g_estSetFail = 0;   /* 累计成功/开统计失败次数，日志自证 */
+
+DWORD WINAPI SetPerTcpConnectionEStats(PMIB_TCPROW Row, TCP_ESTATS_TYPE EstatsType,
+    PUCHAR Rw, ULONG RwVersion, ULONG RwSize, ULONG Offset);
+DWORD WINAPI GetPerTcpConnectionEStats(PMIB_TCPROW Row, TCP_ESTATS_TYPE EstatsType,
+    PUCHAR Rw, ULONG RwVersion, ULONG RwSize,
+    PUCHAR Ros, ULONG RosVersion, ULONG RosSize,
+    PUCHAR Rod, ULONG RodVersion, ULONG RodSize);
+
+static void EstSample(void)
+{
+    DWORD sz = 0, i, n, pid;
+    PMIB_TCPTABLE_OWNER_PID tab;
+    ULONGLONG now = GetTickCount64();
+
+    if (GetExtendedTcpTable(NULL, &sz, FALSE, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0)
+            != ERROR_INSUFFICIENT_BUFFER) return;
+    tab = (PMIB_TCPTABLE_OWNER_PID)malloc(sz);
+    if (!tab) return;
+    if (GetExtendedTcpTable(tab, &sz, FALSE, AF_INET, TCP_TABLE_OWNER_PID_ALL, 0) != NO_ERROR) {
+        free(tab); return;
+    }
+
+    n = tab->dwNumEntries;
+    for (i = 0; i < n; ++i) {
+        MIB_TCPROW row;
+        TCP_ESTATS_DATA_RW_v0 rw;
+        TCP_ESTATS_DATA_ROD_v0 rod;
+        int j, found = -1;
+
+        pid = tab->table[i].dwOwningPid;
+        if (pid == 0 || pid == 4) continue;      /* Idle / System 无意义 */
+
+        /* ESTATS 只对已建立连接有意义。LISTEN / TIME_WAIT / SYN_SENT 上 Set 必然失败，
+           若把这些失败也计进 g_estSetFail，就会出现「明明有管理员权限、只是恰好没有
+           活跃连接」时被误判成「精确统计不可用 · 需管理员权限」——界面说谎比没数据更糟。 */
+        if (tab->table[i].dwState != MIB_TCP_STATE_ESTAB) continue;
+
+        row.dwState      = tab->table[i].dwState;
+        row.dwLocalAddr  = tab->table[i].dwLocalAddr;
+        row.dwLocalPort  = tab->table[i].dwLocalPort;
+        row.dwRemoteAddr = tab->table[i].dwRemoteAddr;
+        row.dwRemotePort = tab->table[i].dwRemotePort;
+
+        for (j = 0; j < g_estN; ++j) {
+            if (g_est[j].la == row.dwLocalAddr && g_est[j].ra == row.dwRemoteAddr &&
+                g_est[j].lp == row.dwLocalPort && g_est[j].rp == row.dwRemotePort) {
+                found = j; break;
+            }
+        }
+
+        /* 每连接只开一次统计。反复 Set 有重置累计计数的风险（MSDN 未保证幂等），
+           而且每秒对几百条连接重复调用纯属浪费。 */
+        if (found < 0 || !g_est[found].enabled) {
+            ZeroMemory(&rw, sizeof(rw));
+            rw.EnableCollection = TRUE;
+            if (SetPerTcpConnectionEStats(&row, TcpConnectionEstatsData,
+                                          (PUCHAR)&rw, 0, sizeof(rw), 0) != NO_ERROR) {
+                /* 【关键闸门】Set 失败时 Get 会返回 rc=0 但写栈上垃圾
+                   （2026-12-08 实测：in=27PB，多个不同 PID 同一个值，76 条里 59 条垃圾）。
+                   所以 Set 没成功绝不能往下读。 */
+                ++g_estSetFail;
+                continue;
+            }
+            if (found < 0) {
+                if (g_estN >= EST_MAX) continue;
+                found = g_estN++;
+                g_est[found].la = row.dwLocalAddr; g_est[found].ra = row.dwRemoteAddr;
+                g_est[found].lp = row.dwLocalPort; g_est[found].rp = row.dwRemotePort;
+                g_est[found].pid = pid;
+                g_est[found].in = 0; g_est[found].out = 0;
+            }
+            g_est[found].enabled = 1;
+            g_est[found].baseline = 1;   /* 本帧只取基线，不计增量（刚开启时值可能含历史） */
+        }
+
+        ZeroMemory(&rod, sizeof(rod));
+        if (GetPerTcpConnectionEStats(&row, TcpConnectionEstatsData,
+                                      NULL, 0, 0, NULL, 0, 0,
+                                      (PUCHAR)&rod, 0, sizeof(rod)) != NO_ERROR) {
+            ++g_estSetFail;
+            continue;
+        }
+        /* 二重防垃圾：单连接累计收发不可能超 8TB（100Mbps 跑满一天才 ~1TB） */
+        if (rod.DataBytesIn > 8000000000000ULL || rod.DataBytesOut > 8000000000000ULL)
+            continue;
+        ++g_estOk;
+
+        if (g_est[found].baseline) {
+            /* 首帧：只记基线，不把连接建立以来的历史量算进这一秒（否则列表首帧暴增） */
+            g_est[found].baseline = 0;
+        } else {
+            ULONG64 di   = rod.DataBytesIn  > g_est[found].in  ? rod.DataBytesIn  - g_est[found].in  : 0;
+            ULONG64 dout = rod.DataBytesOut > g_est[found].out ? rod.DataBytesOut - g_est[found].out : 0;
+            if (di || dout) {
+                Slot *s = SlotOf(pid, 1);        /* 与 ETW 共用同一张表，WriteStats 无需改 */
+                if (s) { s->down += di; s->up += dout; }
+            }
+        }
+        g_est[found].in = rod.DataBytesIn;
+        g_est[found].out = rod.DataBytesOut;
+        g_est[found].tick = now;
+    }
+
+    /* 淘汰 60s 没再出现的连接，防表被僵尸条目占满 */
+    {
+        int j, k = 0;
+        for (j = 0; j < g_estN; ++j)
+            if (now - g_est[j].tick < 60000) g_est[k++] = g_est[j];
+        g_estN = k;
+    }
+    free(tab);
+}
+
 /* ---------- 回调：只做加法 ---------- */
 static VOID WINAPI OnEvent(PEVENT_RECORD ev)
 {
@@ -118,6 +258,9 @@ static VOID WINAPI OnEvent(PEVENT_RECORD ev)
     int recv, send;
 
     InterlockedIncrement(&g_cbCalls);   /* 真入口计数：任何 return 之前 */
+
+    /* 已切到 ESTATS 备用源：ETW 这边即使漏进事件也不能再计，否则同一份流量双计 */
+    if (g_srcMode) return;
 
     if (!ev || !ev->UserData || ev->UserDataLength < 8) return;
     id = ev->EventHeader.EventDescriptor.Id;
@@ -312,6 +455,17 @@ static ULONGLONG g_prevDown[SLOTS], g_prevUp[SLOTS];
 static DWORD     g_prevPid[SLOTS];
 static int       g_prevN = 0;
 
+/* 主动切到 ESTATS：清空 ETW 残留表，从零开始按 ESTATS 差分累计。
+   放在这里是因为要用到 g_prevN / g_since / NowStr，它们在上面才声明。 */
+static void EstSwitch(void)
+{
+    ZeroMemory(g_slot, sizeof(g_slot));
+    g_estN = 0;
+    g_prevN = 0;
+    NowStr(g_since, 32);
+    InterlockedExchange(&g_srcMode, 1);
+}
+
 static ULONGLONG PrevOf(DWORD pid, int up, int *hit)
 {
     int i;
@@ -380,9 +534,11 @@ static void WriteStats(const WCHAR *dir, double dt, int enabled, const WCHAR *er
        cb=0 是回调根本没被调用（会话/OpenTrace 层）；
        cb>0 而 raw=0 是收到了但在回调里被过滤（事件 ID 判定错）。
        新字段一律追加在末尾，前 6 位位置不变，读侧按索引取不受影响。 */
-    n += _snprintf(buf + n, cap - n, "},\"dbg\":[%ld,%ld,%d,%ld,%d,%d,%ld]}\n",
+    n += _snprintf(buf + n, cap - n, "},\"dbg\":[%ld,%ld,%d,%ld,%d,%d,%ld,%ld,%ld,%ld],\"src\":\"%s\"}\n",
                    (long)g_events, (long)g_netEvents, rows, (long)g_pumpDone,
-                   g_enableAlt, g_startExisting, (long)g_cbCalls);
+                   g_enableAlt, g_startExisting, (long)g_cbCalls,
+                   (long)g_srcMode, (long)g_estOk, (long)g_estSetFail,
+                   g_srcMode ? "estats" : "etw");
 
     _snwprintf(path, MAX_PATH, L"%s%s", dir, L"etw_stats.json");
     WriteAtomic(path, buf, n);
@@ -760,13 +916,19 @@ static int RunCollector(void)
                  g_cfgAlt ? TRACE_LEVEL_VERBOSE : 4);
             startTick = GetTickCount64();
         }
-        /* 两套都试完仍无回调：留一行结论，别再让"运行中但全 0"无从解释。 */
+        /* 两套都试完仍无回调：留一行结论，别再让"运行中但全 0"无从解释。
+           同一步切到 ESTATS 备用源 —— 本机 Kernel-Network 全程零事件，
+           继续等 ETW 只会一直是 0；GetPerTcpConnectionEStats 能拿到真 TCP 字节数。
+           切换点放在这里而不是启动时，是为了"能收事件的机器优先用 ETW（覆盖 UDP/v6）"，
+           只有在确认 ETW 死掉之后才降级。 */
         if (g_retried && !g_noEvLogged && g_cbCalls == 0 &&
             GetTickCount64() - startTick > 6000) {
             g_noEvLogged = 1;
             SLOG("NO_EVENTS both configs tried, %I64us elapsed, cb=0 —— "
                  "会话可用但本机不产生 Kernel-Network 事件（不是过滤问题）\n",
                  (unsigned long long)(GetTickCount64() - startTick));
+            EstSwitch();
+            SLOG("ESTATS_ON fallback to GetPerTcpConnectionEStats (TCP only)\n");
         }
         if (FlagExists(dir, L"etw_reset.flag")) {            FlagDelete(dir, L"etw_reset.flag");
             ZeroMemory(g_slot, sizeof(g_slot));
@@ -778,14 +940,28 @@ static int RunCollector(void)
         dt = (double)(t1.QuadPart - t0.QuadPart) / (double)f.QuadPart;
         if (dt >= 1.0) {
             t0 = t1;
-            WriteStats(dir, dt, 1, NULL);
+            /* 切到 ESTATS 后每秒采一次：差分累加进同一张 g_slot，
+               WriteStats 出来的 totals/rates 直接就是每进程 TCP 真流量。 */
+            if (g_srcMode) {
+                EstSample();
+                /* ESTATS 也开不起来（连提权都 Set 失败）：必须如实报错，
+                   不能让 UI 显示"TCP 统计中"却永远 0 —— 那是上一版挨骂的原因。 */
+                if (g_estOk == 0 && g_estSetFail > 0)
+                    WriteStats(dir, dt, 1, L"estats_set_failed");
+                else
+                    WriteStats(dir, dt, 1, NULL);
+            } else {
+                WriteStats(dir, dt, 1, NULL);
+            }
             /* 头 30 秒逐秒留痕：够判断"从来没收过事件"和"收了但被过滤" */
             if (++secs <= 30) {
                 int r = 0, k;
                 for (k = 0; k < SLOTS; ++k) if (g_slot[k].pid) ++r;
-                SLOG("  t=%ds cb=%ld raw=%ld net=%ld rows=%d pump=%ld up_ms=%llu\n",
+                SLOG("  t=%ds cb=%ld raw=%ld net=%ld rows=%d pump=%ld src=%s "
+                     "est_ok=%ld est_setfail=%ld up_ms=%llu\n",
                      secs, (long)g_cbCalls, (long)g_events, (long)g_netEvents, r,
-                     (long)g_pumpDone,
+                     (long)g_pumpDone, g_srcMode ? "estats" : "etw",
+                     (long)g_estOk, (long)g_estSetFail,
                      (unsigned long long)(GetTickCount64() - startTick));
             }
             if (GetTickCount64() - lastTotals > 10000) {

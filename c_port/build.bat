@@ -1,7 +1,12 @@
 @echo off
 setlocal
-set "GCC=E:\Min GW\mingw64\bin\gcc.exe"
-set "WINDRES=E:\Min GW\mingw64\bin\windres.exe"
+rem NOTE: if the toolchain path contains a space (E:\Min GW), windres passes the
+rem path to gcc unquoted and it gets split -> "no resources" + errorlevel=9009.
+rem Use the no-space copy at C:\mw when it exists.
+set "MINGW=E:\Min GW\mingw64\bin"
+rem gcc must come from the full toolchain: C:\mw has no headers.
+set "GCC=%MINGW%\gcc.exe"
+set "WINDRES=%MINGW%\windres.exe" & if exist "C:\mw\bin\windres.exe" set "WINDRES=C:\mw\bin\windres.exe"
 set "ROOT=%~dp0"
 set "SRC=%ROOT%src"
 set "INC=%ROOT%include"
@@ -44,7 +49,7 @@ if errorlevel 1 (
 rem M5: the ETW collector is a separate elevated exe, linked on its own
 "%GCC%" -std=c11 -Os -Wall -Wextra -DUNICODE -D_UNICODE -mwindows -municode ^
   "%SRC%\etw_collector.c" -o "%ROOT%dist\PulseBarEtw.exe" ^
-  -Wl,--subsystem,windows -static-libgcc -static -ladvapi32 -lshell32 -lpsapi
+  -Wl,--subsystem,windows -static-libgcc -static -ladvapi32 -lshell32 -lpsapi -liphlpapi -lws2_32
 
 if errorlevel 1 (
   echo [BUILD] FAIL: etw_collector errorlevel=%errorlevel%

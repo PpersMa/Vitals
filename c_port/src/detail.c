@@ -494,6 +494,15 @@ void Pb_DetailPaint(HWND hwnd, PbApp *app, PbPane *pane, HDC hdc)
                 txt = L"机器采集器运行中 \x00B7 已提权";
         } else if (app->etwJustOn) {
             txt = L"ETW 精确统计已启用 \x00B7 累计从 0 起算";   /* 只亮一帧的回执 */
+        } else if (app->etwOn && app->etw.err[0] == 0 && app->etw.srcEstats) {
+            /* 采集器已判定 ETW 零事件，降级到 GetPerTcpConnectionEStats 取每连接字节。
+               如实标注"仅 TCP"：这台机器 UDP/TCPv6 这条路拿不到，不能让用户以为全覆盖。 */
+            txt = L"TCP 连接级统计 \x00B7 精确流量（不含 UDP）";
+        } else if (app->etwOn && app->etw.srcEstats && app->etw.err[0]) {
+            /* 降级到 ESTATS 后连 SetPerTcpConnectionEStats 都失败（实测无提权会返回 5，
+               且此时 Get 会吐 27PB 垃圾值）。必须如实说"开不了"，不能装作在统计。 */
+            txt = L"精确统计不可用 \x00B7 需管理员权限";
+            warn = TRUE;
         } else if (app->etwOn) {
             /* "运行中"必须附带"确实收到了事件"。2026-12-08 真机实测：会话建得起、
                启用被接受，但 Kernel-Network 全程零事件（实时/文件/两种启用参数全零），
