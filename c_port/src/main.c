@@ -252,12 +252,23 @@ static void Pb_SynthNet(PbApp *app, int n)
     for (i = 0; i < n && i < PB_MAX_CONN; ++i) {
         PbConnRow *r = &app->conns.rows[i];
         r->pid = 4000 + (DWORD)i;
-        swprintf(r->name, 260, L"proc%02d.exe", i);
         r->n = (i % 7) + 1;
         r->delta = (i % 3) - 1;
         r->ext = (i % 2);
         r->isNew = (i % 5 == 0);
-        r->alive = !(i >= 80 && i < 85);        /* 80..84 连续 5 条已退出 */
+        /* 三类都要有，否则「未识别」筛选永远是空的——上一版的假分类就是这么漏过去的：
+           80..84 = 已退出（名字也认不出）；75..79 = 活着但读不到路径（PID:）；
+           其余 = 正常具名。 */
+        if (i >= 80 && i < 85) {
+            r->alive = 0;
+            wcscpy(r->name, L"(已退出)");
+        } else if (i >= 75 && i < 80) {
+            r->alive = 1;
+            swprintf(r->name, 260, L"PID:%lu", (unsigned long)r->pid);
+        } else {
+            r->alive = 1;
+            swprintf(r->name, 260, L"proc%02d.exe", i);
+        }
         swprintf(r->ep, 64, L"93.184.%d.%d:%d", i % 250, (i * 7) % 250, 443);
         r->down = (double)(i * 1024);
         r->up   = (double)((100 - i) * 512);
@@ -461,7 +472,8 @@ static int Pb_VerifySortCommands(PbApp *app, PbPane *pane, const char *keys[PB_S
     return pass;
 }
 
-/* 真实点击筛选按钮：活跃 -> 全 alive；已退出 -> 全 dead；全部 -> 恢复全量 */
+/* 真实点击筛选按钮：活跃 -> 活着且名字解析出来；未识别 -> 名字没解析出来；全部 -> 恢复全量。
+   每个分类还要求非空——"分类永远是空的"正是用户报的假分类，光看行内容合格不够。 */
 static int Pb_VerifyFilterCommands(PbApp *app, PbPane *pane)
 {
     int pass = 0, i, m;
@@ -470,10 +482,11 @@ static int Pb_VerifyFilterCommands(PbApp *app, PbPane *pane)
         int ok = 1;
         SendMessageW(pane->hwnd, WM_COMMAND,
                      MAKEWPARAM(PB_ID_FILTER_BASE + m, 0), (LPARAM)pane->filterBtn[m]);
-        for (i = 0; i < pane->viewN; ++i) {
+        if (m > 0 && pane->viewN == 0) ok = 0;
+        for (i = 0; i < pane->viewN && ok; ++i) {
             PbConnRow *r = &app->conns.rows[pane->view[i]];
-            if (m == 1 && !r->alive) { ok = 0; break; }
-            if (m == 2 && r->alive)  { ok = 0; break; }
+            if (m == 1 && (!r->alive || !Pb_NameKnown(r->name))) ok = 0;
+            if (m == 2 && Pb_NameKnown(r->name)) ok = 0;
         }
         if (ok) ++pass;
     }

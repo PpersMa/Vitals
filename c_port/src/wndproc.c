@@ -110,7 +110,7 @@ static void Pb_DrawButton(PbApp *app, PbPane *pane, DRAWITEMSTRUCT *dis)
         selected = (pane->sortKey == idx);
         if (selected) desc = pane->sortDesc;
     } else {
-        static const WCHAR *filters[3] = { L"全部", L"活跃", L"已退出" };
+        static const WCHAR *filters[3] = { L"全部", L"活跃", L"未识别" };
         int f = idx - PB_SORT_N;
         label = filters[f];
         selected = (pane->filterMode == f);
@@ -297,7 +297,7 @@ void Pb_RowMenuShow(PbApp *app, PbPane *pane, int viewRow, POINT pt)
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuW(menu, MF_STRING | (path[0] ? 0U : MF_GRAYED),
                 PB_ROW_MENU_OPEN, L"打开文件所在位置");
-    AppendMenuW(menu, MF_STRING, PB_ROW_MENU_TASKMGR, L"任务管理器\x2026（复制 PID 并打开）");
+    AppendMenuW(menu, MF_STRING, PB_ROW_MENU_TASKMGR, L"定位进程\x2026（Process Explorer / 任务管理器）");
     /* wf.msc 是整机规则表，没法定位到某一条；这项只是带着 pid 跳过去，
        文案里写清"需管理员权限"，不让用户以为能一步跳到该进程的规则行。 */
     AppendMenuW(menu, MF_STRING, PB_ROW_MENU_FW, L"该进程防火墙规则\x2026");
@@ -338,15 +338,28 @@ void Pb_RowMenuShow(PbApp *app, PbPane *pane, int viewRow, POINT pt)
            不做 UI 自动化硬塞：Win10 taskmgr 是提权 + 自绘列表，模拟输入会被 UIPI 挡，
            且版本一变就坏，属于"看着高级实际不可靠"的路子。 */
         {
-            const WCHAR *pe[] = {
-                L"C:\\Program Files\\SysinternalsSuite\\procexp64.exe",
-                L"C:\\Program Files\\SysinternalsSuite\\procexp.exe",
-                L"C:\\Program Files (x86)\\SysinternalsSuite\\procexp.exe",
-                L"C:\\Program Files\\Sysinternals\\procexp64.exe",
-                L"C:\\Windows\\procexp.exe"
-            };
-            int k, hit = 0;
-            for (k = 0; k < (int)(sizeof(pe) / sizeof(pe[0])); ++k) {
+            WCHAR pe[8][MAX_PATH];
+            int k, hit = 0, npe = 0;
+            /* 优先同目录 tools\ —— 官方包随身带，用户不用另装 */
+            {
+                WCHAR self[MAX_PATH];
+                DWORD n = GetModuleFileNameW(NULL, self, MAX_PATH);
+                if (n > 0 && n < MAX_PATH) {
+                    WCHAR *s = wcsrchr(self, L'\\');
+                    if (s) {
+                        *s = 0;
+                        swprintf(pe[npe++], MAX_PATH, L"%s\\tools\\procexp64.exe", self);
+                        swprintf(pe[npe++], MAX_PATH, L"%s\\procexp64.exe", self);
+                        swprintf(pe[npe++], MAX_PATH, L"%s\\tools\\procexp.exe", self);
+                        swprintf(pe[npe++], MAX_PATH, L"%s\\procexp.exe", self);
+                    }
+                }
+            }
+            wcscpy(pe[npe++], L"C:\\Program Files\\SysinternalsSuite\\procexp64.exe");
+            wcscpy(pe[npe++], L"C:\\Program Files\\SysinternalsSuite\\procexp.exe");
+            wcscpy(pe[npe++], L"C:\\Program Files (x86)\\SysinternalsSuite\\procexp.exe");
+            wcscpy(pe[npe++], L"C:\\Windows\\procexp.exe");
+            for (k = 0; k < npe; ++k) {
                 if (GetFileAttributesW(pe[k]) == INVALID_FILE_ATTRIBUTES) continue;
                 {
                     WCHAR arg[64];
@@ -357,7 +370,8 @@ void Pb_RowMenuShow(PbApp *app, PbPane *pane, int viewRow, POINT pt)
                 break;
             }
             if (!hit) {
-                /* 复制 PID：用户切到任务管理器后直接 Ctrl+F（Win11）/ 点 PID 列排序（Win10） */
+                /* 复制 PID。Win10 任务管理器没有搜索框，只能按 PID 列排序人工找；
+                   Win11 22H2 之后有搜索框，可以直接粘。文案不写死版本，两种都说。 */
                 WCHAR num[24];
                 int n = swprintf(num, 24, L"%lu", (unsigned long)pid);
                 HGLOBAL hm = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)(n + 1) * sizeof(WCHAR));
@@ -377,7 +391,7 @@ void Pb_RowMenuShow(PbApp *app, PbPane *pane, int viewRow, POINT pt)
                 }
                 ShellExecuteW(NULL, L"open", L"taskmgr.exe", NULL, NULL, SW_SHOWNORMAL);
                 wcscpy(app->copyMsg, copied
-                       ? L"已复制 PID \x00B7 任务管理器里 Ctrl+F 粘贴，或按 PID 列排序"
+                       ? L"已复制 PID \x00B7 按 PID 列排序查找；Win11 可直接粘进搜索框"
                        : L"已打开任务管理器 \x00B7 请按 PID 列排序查找");
                 app->copyMsgTick = GetTickCount64();
             }

@@ -165,7 +165,7 @@ typedef struct PbPane {
     unsigned char sel[PB_MAX_PANE_ROWS];
     int       selCount;
     int       scroll, hoverRow;
-    int       sortKey, sortDesc, filterMode;  /* filterMode 0=全部 1=活跃 2=已退出 */
+    int       sortKey, sortDesc, filterMode;  /* filterMode 0=全部 1=活跃(有名字且活着) 2=未识别(名字没解析出来) */
     WCHAR     search[128];
     WCHAR     statusLeft[160];
     BOOL      sampling, visible;
@@ -334,6 +334,9 @@ void  Pb_EtwStop(PbApp *app);            /* 写 stop flag，立即返回 */
 void  Pb_EtwShutdown(PbApp *app);        /* M6④：退出帧 + stop flag，不等待 */
 BOOL  Pb_EtwPoll(PbApp *app);            /* TRUE=状态变了，需要重绘 */
 const PbEtwRow *Pb_EtwRowOf(const PbApp *app, DWORD pid);
+
+/* 进程名是否解析出来了（PID:xxxx / (已退出) / ? 都算没解析出来）——筛选与自检共用 */
+int      Pb_NameKnown(const WCHAR *n);
 void  Pb_TipUpdate(PbApp *app);           /* 菜单/ tip 共用 Pb_IntervalLabel */
 
 /* sensor.c */

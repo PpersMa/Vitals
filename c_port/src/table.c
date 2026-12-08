@@ -355,8 +355,8 @@ int Pb_TableBuildView(PbApp *app, PbPane *pane)
         if (pane->kind == PB_KIND_NET) {
             const PbConnRow *r = Pb_ConnAt(app, i);
             if (!r) continue;
-            if (pane->filterMode == 1 && !r->alive) continue;
-            if (pane->filterMode == 2 && r->alive) continue;
+            if (pane->filterMode == 1 && (!r->alive || !Pb_NameKnown(r->name))) continue;
+            if (pane->filterMode == 2 && Pb_NameKnown(r->name)) continue;
         }
         pane->view[n++] = i;
     }
@@ -426,57 +426,71 @@ BOOL Pb_TableRowRect(PbApp *app, PbPane *pane, int row, RECT *out)
     return TRUE;
 }
 
-/* ---------- 进程图标（缓存 64 条，只对可见行取） ---------- */
-typedef struct PbIconSlot { DWORD pid; HICON icon; ULONGLONG tick; } PbIconSlot;
-static PbIconSlot g_icons[64];
-static int g_iconN;
+/* ---------- 进程图标（环形缓存 192 条，只对可见行取） ----------
+   旧版每轮只预取 2 个：30 行的列表要 15 秒才填满，看起来就是"一秒冒一个图标"。
+   现在每轮 64 个（够一屏两表），且缓存扩到 192 槽，翻页/切排序基本全命中。
+   缓存按 pid 记：同一 exe 的多个进程各占一槽，但 SHGetFileInfo 对相同路径走
+   shell 缓存，代价可忽略；用路径做 key 要多一次 OpenProcess，反而更慢。 */
+typedef struct PbIconSlot { DWORD pid; HICON icon; } PbIconSlot;
+#define PB_ICON_MAX 192
+static PbIconSlot g_icons[PB_ICON_MAX];
+static int g_iconN, g_iconNext;
+
+/* 已尝试过（含取不到图标的）也要认，否则无图标的进程每轮都会重新 OpenProcess */
+static int Pb_IconKnown(DWORD pid)
+{
+    int i;
+    if (!pid) return 0;
+    for (i = 0; i < g_iconN; ++i)
+        if (g_icons[i].pid == pid) return 1;
+    return 0;
+}
 
 static HICON Pb_IconLookup(DWORD pid)
 {
     int i;
+    if (!pid) return NULL;
     for (i = 0; i < g_iconN; ++i)
-        if (g_icons[i].pid == pid && GetTickCount64() - g_icons[i].tick < 30000)
-            return g_icons[i].icon;
+        if (g_icons[i].pid == pid) return g_icons[i].icon;
     return NULL;
 }
 
-/* 缓存只有 64 槽：覆盖前必须 DestroyIcon，否则长跑持续泄漏 GDI 句柄 */
 static HICON Pb_ProcIcon(DWORD pid)
 {
-    HICON hit = Pb_IconLookup(pid);
-    if (hit) return hit;
-    {
-        HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-        WCHAR path[MAX_PATH];
-        DWORD len = MAX_PATH;
-        HICON icon = NULL;
-        if (hp) {
-            if (QueryFullProcessImageNameW(hp, 0, path, &len)) {
-                SHFILEINFOW fi;
-                ZeroMemory(&fi, sizeof(fi));
-                if (SHGetFileInfoW(path, 0, &fi, sizeof(fi), SHGFI_ICON | SHGFI_SMALLICON))
-                    icon = fi.hIcon;
-            }
-            CloseHandle(hp);
+    HANDLE hp;
+    WCHAR path[MAX_PATH];
+    DWORD len = MAX_PATH;
+    HICON icon = NULL;
+    int slot;
+
+    if (!pid) return NULL;
+    if (Pb_IconKnown(pid)) return Pb_IconLookup(pid);
+
+    hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (hp) {
+        if (QueryFullProcessImageNameW(hp, 0, path, &len)) {
+            SHFILEINFOW fi;
+            ZeroMemory(&fi, sizeof(fi));
+            if (SHGetFileInfoW(path, 0, &fi, sizeof(fi), SHGFI_ICON | SHGFI_SMALLICON))
+                icon = fi.hIcon;
         }
-        if (g_iconN >= 64) {
-            g_iconN = 0;
-            if (g_icons[0].icon) { DestroyIcon(g_icons[0].icon); g_icons[0].icon = NULL; }
-        } else if (g_icons[g_iconN].icon) {
-            DestroyIcon(g_icons[g_iconN].icon);
-        }
-        g_icons[g_iconN].pid = pid;
-        g_icons[g_iconN].icon = icon;
-        g_icons[g_iconN].tick = GetTickCount64();
-        ++g_iconN;
-        return icon;
+        CloseHandle(hp);
     }
+
+    /* 环形覆盖：顶掉旧槽前必须 DestroyIcon，否则长跑持续泄漏 GDI 句柄 */
+    slot = g_iconNext;
+    if (g_icons[slot].icon) { DestroyIcon(g_icons[slot].icon); g_icons[slot].icon = NULL; }
+    g_icons[slot].pid   = pid;
+    g_icons[slot].icon  = icon;
+    g_iconNext = (slot + 1) % PB_ICON_MAX;
+    if (g_iconN < PB_ICON_MAX) ++g_iconN;
+    return icon;
 }
 
-/* tick 里按预算预取图标：每轮 2 个，避免 WM_PAINT 里做 OpenProcess+shell IO */
+/* tick 里按预算预取图标：放在刷新路径而不是 WM_PAINT，避免绘制时做 OpenProcess+shell IO */
 void Pb_IconPrefetch(PbApp *app, PbPane *pane)
 {
-    int i, budget = 2;
+    int i, budget = 64;
     if (!pane || pane->viewN <= 0) return;
     for (i = 0; i < Pb_TableVisRows(pane->kind) && budget > 0; ++i) {
         int ri = pane->scroll + i;
@@ -484,7 +498,7 @@ void Pb_IconPrefetch(PbApp *app, PbPane *pane)
         if (ri >= pane->viewN) break;
         if (pane->kind == PB_KIND_NET) { const PbConnRow *r = Pb_ConnAt(app, pane->view[ri]); pid = r ? r->pid : 0; }
         else                          { const PbProcRow *r = Pb_ProcAt(app, pane->view[ri]); pid = r ? r->pid : 0; }
-        if (!pid || Pb_IconLookup(pid)) continue;
+        if (!pid || Pb_IconKnown(pid)) continue;
         Pb_ProcIcon(pid);
         --budget;
     }
@@ -495,8 +509,10 @@ void Pb_IconsDestroy(void)
     int i;
     for (i = 0; i < g_iconN; ++i) {
         if (g_icons[i].icon) { DestroyIcon(g_icons[i].icon); g_icons[i].icon = NULL; }
+        g_icons[i].pid = 0;
     }
     g_iconN = 0;
+    g_iconNext = 0;
 }
 
 /* ---------- 绘制 ---------- */
@@ -550,6 +566,18 @@ static void Pb_DrawEmpty(PbApp *app, PbPane *pane, HDC hdc, int tx, int tw, int 
     GetTextExtentPoint32W(hdc, sub, (int)wcslen(sub), &sz);
     Pb_SelText(hdc, tx + (tw - sz.cx) / 2, cy + Pb_S(app, 24), sub, (int)wcslen(sub));
     (void)s;
+}
+
+/* 名字是否认出来了。PID:1234 / (已退出) / ? 都算没认出来。
+   注意与"死活"是两件事：进程活着但读不到路径（受保护进程）同样叫未识别，
+   所以筛选不能再用 alive 一刀切——那正是旧版"活跃里混一堆没名字的"的来源。 */
+int Pb_NameKnown(const WCHAR *n)
+{
+    if (!n || !n[0]) return 0;
+    if (!wcscmp(n, L"?")) return 0;
+    if (!wcsncmp(n, L"PID:", 4)) return 0;
+    if (!wcscmp(n, L"(已退出)")) return 0;
+    return 1;
 }
 
 /* 静默分组：已退出 >=3 且连续成块，返回起始绝对行；否则 -1 */

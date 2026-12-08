@@ -85,7 +85,7 @@ static void Pb_MakeControls(PbApp *app, PbPane *pane)
 {
     static const WCHAR *netSort[7]  = { L"\x2193实时", L"\x2191实时", L"\x2193总量", L"\x2191总量", L"连接", L"进程", L"PID" };
     static const WCHAR *machSort[7] = { L"内存", L"占比", L"CPU%", L"磁盘读", L"磁盘写", L"进程", L"PID" };
-    static const WCHAR *filters[3]  = { L"全部", L"活跃", L"已退出" };
+    static const WCHAR *filters[3]  = { L"全部", L"活跃", L"未识别" };
     const WCHAR **labels = (pane->kind == PB_KIND_NET) ? netSort : machSort;
     int rowY = Pb_S(app, pane->kind == PB_KIND_NET ? PB_ROW_NET : PB_ROW_MACH);
     int i;
@@ -229,9 +229,9 @@ static const WCHAR *Pb_CardFoot(const WCHAR *label)
        原先是按前缀一律返回"跨重启"，导致"· 本次运行"底下写着跨重启，自相矛盾。 */
     if (!wcsncmp(label, L"累计", 2))
         return wcsstr(label, L"本次运行") ? L"本次进程内累计" : L"跨重启连续累计";
-    if (!wcscmp(label, L"实时下载")) return L"下行实时速率";
-    if (!wcscmp(label, L"实时上传")) return L"上行实时速率";
-    if (!wcscmp(label, L"峰值 D / U")) return L"本次运行以来峰值";
+    if (!wcscmp(label, L"合计下载 \x00B7 进程")) return L"下表 ↓实时 逐行相加";
+    if (!wcscmp(label, L"合计上传 \x00B7 进程")) return L"下表 ↑实时 逐行相加";
+    if (!wcscmp(label, L"网卡 D / U \x00B7 全流量")) return L"含 UDP / IPv6 / 系统进程";
     if (!wcscmp(label, L"CPU 温度 / 功率")) return L"封装温度 \x00B7 封装功耗";
     if (!wcscmp(label, L"GPU 温度 / 功率")) return L"显卡温度 \x00B7 板卡功耗";
     if (!wcscmp(label, L"负载 CPU / GPU")) return L"实时利用率";
@@ -281,34 +281,47 @@ static void Pb_PaintNetCards(PbApp *app, PbPane *pane, HDC hdc)
     COLORREF colors[4];
     int bars[4] = { 0, 1, 2, 3 };
     WCHAR a[40], b[40];
+    double sumD, sumU, totD, totU;
     int i;
 
-    wcscpy(labels[0], L"实时下载");
-    wcscpy(labels[1], L"实时上传");
-    wcscpy(labels[2], L"峰值 D / U");
-    if (app->etwOn) wcscpy(labels[3], L"累计 D / U \x00B7 自 授权");
+    /* 四格口径固定，不随开关变文案——文案一变比数字对不上更让人怀疑数据。
+       1/2 = 进程合计（与下表 ↓/↑ 实时列同源，逐行相加，所以必然对得上）
+       3   = 网卡实时（GetIfTable2 全部网卡，含 UDP / IPv6 / 系统进程）
+       4   = 累计（进程统计开启时取行累计之和，否则取网卡累计）
+       两套口径同屏并列，差额就是"没归因到进程的部分"，一眼可见，不必猜。 */
+    wcscpy(labels[0], L"合计下载 \x00B7 进程");
+    wcscpy(labels[1], L"合计上传 \x00B7 进程");
+    wcscpy(labels[2], L"网卡 D / U \x00B7 全流量");
+    if (app->etwOn) wcscpy(labels[3], L"累计 D / U \x00B7 自授权");
     else            wcscpy(labels[3], L"累计 D / U \x00B7 本次运行");
 
-    Pb_FormatSpeedFull(app->net.down, values[0], 96);
-    Pb_FormatSpeedFull(app->net.up, values[1], 96);
-    Pb_FormatSpeedBar(app->net.peakDown, a, 40);
-    Pb_FormatSpeedBar(app->net.peakUp, b, 40);
+    sumD = sumU = 0.0;
+    totD = totU = 0.0;
+    for (i = 0; i < app->etw.n; ++i) {
+        sumD += app->etw.rows[i].rateDown;
+        sumU += app->etw.rows[i].rateUp;
+        totD += app->etw.rows[i].down;
+        totU += app->etw.rows[i].up;
+    }
+    if (app->etwOn && app->etw.n > 0) {
+        Pb_FormatSpeedFull(sumD, values[0], 96);
+        Pb_FormatSpeedFull(sumU, values[1], 96);
+    } else {
+        /* 没开进程统计就明说没有，不拿网卡数顶上冒充分项 */
+        wcscpy(values[0], L"—");
+        wcscpy(values[1], L"—");
+    }
+    Pb_FormatSpeedBar(app->net.down, a, 40);
+    Pb_FormatSpeedBar(app->net.up, b, 40);
     swprintf(values[2], 96, L"%s / %s", a, b);
-    if (app->etwOn) {
-        /* 第 4 格：ETW 累计 = 所有 PID totals 之和（跨重启连续，口径见 etw_totals.json） */
-        double d = 0.0, u = 0.0;
-        for (i = 0; i < app->etw.n; ++i) {
-            d += app->etw.rows[i].down;
-            u += app->etw.rows[i].up;
-        }
-        Pb_FmtBytesC(d, a, 40);
-        Pb_FmtBytesC(u, b, 40);
-        swprintf(values[3], 96, L"%s / %s", a, b);
+    if (app->etwOn && app->etw.n > 0) {
+        Pb_FmtBytesC(totD, a, 40);
+        Pb_FmtBytesC(totU, b, 40);
     } else {
         Pb_FmtBytesC(app->net.totalDown, a, 40);
         Pb_FmtBytesC(app->net.totalUp, b, 40);
-        swprintf(values[3], 96, L"%s / %s", a, b);
     }
+    swprintf(values[3], 96, L"%s / %s", a, b);
 
     for (i = 0; i < 4; ++i) {
         lp[i] = labels[i];
