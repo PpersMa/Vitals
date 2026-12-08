@@ -7,3 +7,7 @@ build/
 dist/
 *.spec
 lib/
+_archive/
+正式版_*/
+_probe/
+*.res

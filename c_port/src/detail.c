@@ -1,0 +1,569 @@
+/* 详情窗：创建（搜索框 + owner-draw 按钮）与绘制（标题/饰条/卡片/状态行/表格）
+   视觉规格逐项取自 netspeed_lite.py :934-1064、:1258-1278、:1454-1540 */
+#include "pulsebar.h"
+#include <math.h>
+#include <commctrl.h>
+
+/* lpCreateParams 直接传 PbPane*（app->panes 成员，生命周期与 app 一致） */
+
+/* ---------- 字体/画刷缓存 ---------- */
+static HFONT Pb_MakeFont(int h, int weight, const WCHAR *face)
+{
+    return CreateFontW(h, 0, 0, 0, weight, 0, 0, 0,
+                       DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                       CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
+}
+
+BOOL Pb_FontsCreate(PbApp *app, int dpi)
+{
+    int s = dpi ? dpi : 96;
+    /* P1：字号档位也乘进字体高度。所以字号一改，文字与所有 Pb_S 尺寸同比例变化 */
+    if (app && app->cfg.font_scale > 0) s = MulDiv(s, app->cfg.font_scale, 100);
+    if (app->fonts[0]) return TRUE;   /* 已建：DPI 变更时先 Destroy */
+
+    #define PB_FH(h) MulDiv((h), s, 96)
+    app->fonts[PB_F_BAR]    = Pb_MakeFont(PB_FH(14), FW_BOLD,     L"Microsoft YaHei UI");
+    app->fonts[PB_F_TITLE]  = Pb_MakeFont(PB_FH(15), FW_BOLD,     L"Microsoft YaHei UI");
+    app->fonts[PB_F_NUM15]  = Pb_MakeFont(PB_FH(15), FW_BOLD,     L"Consolas");
+    app->fonts[PB_F_NOTE]   = Pb_MakeFont(PB_FH(12), FW_NORMAL,   L"Microsoft YaHei UI");
+    app->fonts[PB_F_TINY]   = Pb_MakeFont(PB_FH(10), FW_NORMAL,   L"Microsoft YaHei UI");
+    app->fonts[PB_F_THEAD]  = Pb_MakeFont(PB_FH(9),  FW_SEMIBOLD, L"Microsoft YaHei UI");
+    app->fonts[PB_F_EMPTY]  = Pb_MakeFont(PB_FH(14), FW_NORMAL,   L"Microsoft YaHei UI");
+    app->fonts[PB_F_ROW]    = Pb_MakeFont(PB_FH(13), FW_NORMAL,   L"Microsoft YaHei UI");
+    app->fonts[PB_F_TABLE]  = Pb_MakeFont(PB_FH(13), FW_NORMAL,   L"Consolas");
+    app->fonts[PB_F_SEARCH] = Pb_MakeFont(PB_FH(13), FW_NORMAL,   L"Microsoft YaHei UI");
+    #undef PB_FH
+
+    app->brushes[PB_BR_BG]     = CreateSolidBrush(Pb_Color(1));
+    app->brushes[PB_BR_CARD]   = CreateSolidBrush(Pb_Color(2));
+    app->brushes[PB_BR_CARD2]  = CreateSolidBrush(Pb_Color(11));
+    app->brushes[PB_BR_STROKE] = CreateSolidBrush(Pb_Color(3));
+    app->brushes[PB_BR_GROUP]  = CreateSolidBrush(Pb_Color(12));
+    app->brushes[PB_BR_SEL]    = CreateSolidBrush(Pb_Color(15));
+    app->brushes[PB_BR_ACCENT] = CreateSolidBrush(Pb_Color(6));
+    app->brushes[PB_BR_GREEN]  = CreateSolidBrush(Pb_Color(7));
+    app->brushes[PB_BR_ORANGE] = CreateSolidBrush(Pb_Color(8));
+    app->brushes[PB_BR_BLUE]   = CreateSolidBrush(Pb_Color(9));
+    app->brushes[PB_BR_PURPLE] = CreateSolidBrush(Pb_Color(10));
+    app->brushes[PB_BR_TEXT]   = CreateSolidBrush(Pb_Color(4));
+
+    app->pens[0] = CreatePen(PS_SOLID, 1, Pb_Color(3));
+    app->pens[1] = CreatePen(PS_SOLID, 1, Pb_Color(4));
+    app->pens[2] = (HPEN)GetStockObject(NULL_PEN);
+    return app->fonts[PB_F_BAR] != NULL;
+}
+
+void Pb_FontsDestroy(PbApp *app)
+{
+    int i;
+    for (i = 0; i < PB_F_COUNT; ++i) { if (app->fonts[i]) DeleteObject(app->fonts[i]); app->fonts[i] = NULL; }
+    for (i = 0; i < PB_BR_COUNT; ++i) {
+        if (app->brushes[i]) DeleteObject(app->brushes[i]);
+        app->brushes[i] = NULL;
+    }
+    for (i = 0; i < 2; ++i) { if (app->pens[i]) DeleteObject(app->pens[i]); app->pens[i] = NULL; }
+    app->pens[2] = NULL;
+}
+
+/* ---------- 类注册 ---------- */
+ATOM Pb_DetailRegister(HINSTANCE hInst)
+{
+    WNDCLASSEXW wc;
+    ZeroMemory(&wc, sizeof(wc));
+    wc.cbSize        = sizeof(wc);
+    wc.style         = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
+    wc.lpfnWndProc   = Pb_DetailWndProc;
+    wc.hInstance     = hInst;
+    wc.lpszClassName = PB_CLASS_DETAIL;
+    wc.hCursor       = LoadCursorW(NULL, IDC_ARROW);
+    wc.hbrBackground = NULL;          /* 全部自绘，禁系统刷底 */
+    return RegisterClassExW(&wc);
+}
+
+/* ---------- 子控件 ---------- */
+static void Pb_MakeControls(PbApp *app, PbPane *pane)
+{
+    static const WCHAR *netSort[7]  = { L"\x2193实时", L"\x2191实时", L"\x2193总量", L"\x2191总量", L"连接", L"进程", L"PID" };
+    static const WCHAR *machSort[7] = { L"内存", L"占比", L"CPU%", L"磁盘读", L"磁盘写", L"进程", L"PID" };
+    static const WCHAR *filters[3]  = { L"全部", L"活跃", L"已退出" };
+    const WCHAR **labels = (pane->kind == PB_KIND_NET) ? netSort : machSort;
+    int rowY = Pb_S(app, pane->kind == PB_KIND_NET ? PB_ROW_NET : PB_ROW_MACH);
+    int i;
+
+    pane->hSearch = CreateWindowExW(
+        WS_EX_CLIENTEDGE, L"Edit", L"",
+        WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+        Pb_S(app, 20), rowY, Pb_S(app, 336), Pb_S(app, 26),
+        pane->hwnd, (HMENU)(INT_PTR)PB_ID_SEARCH, app->hInst, NULL);
+    if (pane->hSearch) {
+        HMODULE ux = LoadLibraryW(L"uxtheme.dll");
+        if (ux) {
+            HRESULT (WINAPI *swt)(HWND, LPCWSTR, LPCWSTR) =
+                (HRESULT (WINAPI *)(HWND, LPCWSTR, LPCWSTR))GetProcAddress(ux, "SetWindowTheme");
+            if (swt) swt(pane->hSearch, L"", L"");
+            FreeLibrary(ux);
+        }
+        SendMessageW(pane->hSearch, EM_SETCUEBANNER, 1,
+                     (LPARAM)(pane->kind == PB_KIND_NET ? L"搜索进程名 / PID / IP" : L"搜索进程名 / PID"));
+        SendMessageW(pane->hSearch, WM_SETFONT, (WPARAM)app->fonts[PB_F_SEARCH], TRUE);
+    }
+
+    pane->nSort = 7;
+    for (i = 0; i < pane->nSort; ++i) {
+        pane->sortBtn[i] = CreateWindowExW(
+            0, L"Button", labels[i], WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+            Pb_S(app, PB_SORT_X) + i * Pb_S(app, PB_SORT_W + PB_SORT_GAP), rowY,
+            Pb_S(app, PB_SORT_W), Pb_S(app, PB_SORT_H),
+            pane->hwnd, (HMENU)(INT_PTR)(PB_ID_SORT_BASE + i), app->hInst, NULL);
+        if (pane->sortBtn[i]) Pb_AttachButtonProc(app, pane->sortBtn[i]);
+    }
+    /* 筛选只对网络窗有意义（机器表里的进程都是活的） */
+    pane->nFilter = (pane->kind == PB_KIND_NET) ? 3 : 0;
+    for (i = 0; i < pane->nFilter; ++i) {
+        pane->filterBtn[i] = CreateWindowExW(
+            0, L"Button", filters[i], WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+            Pb_S(app, PB_FILTER_X) + i * Pb_S(app, PB_FILTER_W + PB_SORT_GAP), rowY,
+            Pb_S(app, PB_FILTER_W), Pb_S(app, PB_SORT_H),
+            pane->hwnd, (HMENU)(INT_PTR)(PB_ID_FILTER_BASE + i), app->hInst, NULL);
+        if (pane->filterBtn[i]) Pb_AttachButtonProc(app, pane->filterBtn[i]);
+    }
+    Pb_DetailLayout(app, pane);   /* 唯一几何真源：创建期也用同一份公式 */
+}
+
+/* 子控件重排：字号档位或 DPI 变化后调用。坐标公式与上面创建期一致，
+   但真源在这里——创建后立刻调一次，改档时再调一次，两处不会各写一套。 */
+void Pb_DetailLayout(PbApp *app, PbPane *pane)
+{
+    int rowY = Pb_S(app, pane->kind == PB_KIND_NET ? PB_ROW_NET : PB_ROW_MACH);
+    int i;
+
+    if (pane->hSearch) {
+        SetWindowPos(pane->hSearch, NULL, Pb_S(app, 20), rowY,
+                     Pb_S(app, 336), Pb_S(app, 26), SWP_NOZORDER);
+        SendMessageW(pane->hSearch, WM_SETFONT, (WPARAM)app->fonts[PB_F_SEARCH], TRUE);
+    }
+    for (i = 0; i < pane->nSort; ++i) {
+        if (!pane->sortBtn[i]) continue;
+        SetWindowPos(pane->sortBtn[i], NULL,
+                     Pb_S(app, PB_SORT_X) + i * Pb_S(app, PB_SORT_W + PB_SORT_GAP), rowY,
+                     Pb_S(app, PB_SORT_W), Pb_S(app, PB_SORT_H), SWP_NOZORDER);
+    }
+    for (i = 0; i < pane->nFilter; ++i) {
+        if (!pane->filterBtn[i]) continue;
+        SetWindowPos(pane->filterBtn[i], NULL,
+                     Pb_S(app, PB_FILTER_X) + i * Pb_S(app, PB_FILTER_W + PB_SORT_GAP), rowY,
+                     Pb_S(app, PB_FILTER_W), Pb_S(app, PB_SORT_H), SWP_NOZORDER);
+    }
+    pane->charW = 0;   /* 字符宽缓存按字号算的，必须失效 */
+}
+
+HWND Pb_DetailCreate(PbApp *app, BOOL machine)
+{
+    int kind = machine ? PB_KIND_MACH : PB_KIND_NET;
+    PbPane *pane = &app->panes[kind];
+    WCHAR title[64];
+    HWND h;
+
+    pane->app  = app;
+    pane->kind = kind;
+    pane->dpi  = app->dpi ? app->dpi : 96;
+    pane->sortKey = 0;                 /* net=↓实时 / mach=内存（:997） */
+    pane->sortDesc = 1;
+    pane->filterMode = 0;
+    pane->hoverRow = -1;
+    pane->hoverBtn = -1;
+
+    wcscpy(title, machine ? L"PulseBar \x00B7 机器监视器" : L"PulseBar \x00B7 网络监视器");
+
+    /* 外框 = 设计宽度 + 竖滚动条宽度：WS_VSCROLL 会吃掉 17px 客户区宽度，
+       否则 20+1040=1060 的表格/按钮右端会被裁（Python 基线同缺陷） */
+    h = CreateWindowExW(
+        0, PB_CLASS_DETAIL, title, WS_OVERLAPPEDWINDOW | WS_VSCROLL,
+        Pb_S(app, machine ? 240 : 180), Pb_S(app, machine ? 190 : 140),
+        Pb_S(app, PB_DETAIL_W) + GetSystemMetrics(SM_CXVSCROLL), Pb_S(app, PB_DETAIL_H),
+        NULL, NULL, app->hInst, pane);
+    if (!h) return NULL;
+    pane->hwnd = h;
+    Pb_MakeControls(app, pane);
+    Pb_TableBuildView(app, pane);
+    ShowWindow(h, SW_HIDE);
+    return h;
+}
+
+/* ---------- 卡片 ---------- */
+static void Pb_Text(HDC hdc, PbApp *app, int x, int y, const WCHAR *s, COLORREF c, int font)
+{
+    SetTextColor(hdc, c);
+    SelectObject(hdc, app->fonts[font]);
+    Pb_SelText(hdc, x, y, s, (int)wcslen(s));
+}
+
+/* 右对齐：状态行五态宽度不等（83~103px），左锚会让右边缘在切态那两帧横跳 */
+static void Pb_TextRight(HDC hdc, PbApp *app, int xRight, int y, const WCHAR *s,
+                         COLORREF c, int font)
+{
+    SIZE sz;
+    HFONT old = (HFONT)SelectObject(hdc, app->fonts[font]);
+    GetTextExtentPoint32W(hdc, s, (int)wcslen(s), &sz);
+    SelectObject(hdc, old);
+    Pb_Text(hdc, app, xRight - sz.cx, y, s, c, font);
+}
+
+static COLORREF Pb_CardColor(int bar)
+{
+    switch (bar) {
+    case 0: return Pb_Color(7);
+    case 1: return Pb_Color(8);
+    case 2: return Pb_Color(9);
+    default: return Pb_Color(10);
+    }
+}
+
+static const WCHAR *Pb_CardFoot(const WCHAR *label)
+{
+    /* "累计"分两种口径：ETW 的累计跨重启连续，本次运行的只在本进程内。
+       原先是按前缀一律返回"跨重启"，导致"· 本次运行"底下写着跨重启，自相矛盾。 */
+    if (!wcsncmp(label, L"累计", 2))
+        return wcsstr(label, L"本次运行") ? L"本次进程内累计" : L"跨重启连续累计";
+    if (!wcscmp(label, L"实时下载")) return L"下行实时速率";
+    if (!wcscmp(label, L"实时上传")) return L"上行实时速率";
+    if (!wcscmp(label, L"峰值 D / U")) return L"本次运行以来峰值";
+    if (!wcscmp(label, L"CPU 温度 / 功率")) return L"封装温度 \x00B7 封装功耗";
+    if (!wcscmp(label, L"GPU 温度 / 功率")) return L"显卡温度 \x00B7 板卡功耗";
+    if (!wcscmp(label, L"负载 CPU / GPU")) return L"实时利用率";
+    if (!wcscmp(label, L"内存 已用 / 总")) return L"物理内存占用";
+    if (!wcscmp(label, L"进程总数")) return L"当前活跃进程";
+    if (!wcscmp(label, L"进程内存合计")) return L"Working Set 合计";
+    if (!wcscmp(label, L"磁盘读合计")) return L"全系统读速率";
+    if (!wcscmp(label, L"磁盘写合计")) return L"全系统写速率";
+    return L"";
+}
+
+static void Pb_PaintCards(PbApp *app, HDC hdc, int top, const WCHAR *labels[4],
+                          const WCHAR *values[4], COLORREF colors[4], const int bars[4])
+{
+    int i;
+    for (i = 0; i < 4; ++i) {
+        int x = Pb_S(app, 20) + i * Pb_S(app, PB_CARD_STEP);
+        int w = Pb_S(app, PB_CARD_W);
+        int h = Pb_S(app, PB_CARD_H);
+        int t = Pb_S(app, top);
+        RECT rr;
+        SIZE sz;
+        HPEN op = (HPEN)SelectObject(hdc, app->pens[2]);
+        HBRUSH ob = (HBRUSH)SelectObject(hdc, app->brushes[PB_BR_CARD]);
+        RoundRect(hdc, x, t, x + w, t + h, Pb_S(app, 8), Pb_S(app, 8));
+        SelectObject(hdc, op);
+        SelectObject(hdc, ob);
+        SetRect(&rr, x, t, x + w, t + Pb_S(app, 2));
+        FillRect(hdc, &rr, app->brushes[bars[i]]);
+
+        Pb_Text(hdc, app, x + Pb_S(app, 12), t + Pb_S(app, 8), labels[i], Pb_Color(5), PB_F_NOTE);
+        SelectObject(hdc, app->fonts[PB_F_NUM15]);
+        SetTextColor(hdc, colors[i]);
+        GetTextExtentPoint32W(hdc, values[i], (int)wcslen(values[i]), &sz);
+        Pb_SelText(hdc, x + w - Pb_S(app, 12) - sz.cx, t + Pb_S(app, 24),
+                   values[i], (int)wcslen(values[i]));
+        if (Pb_CardFoot(labels[i])[0])
+            Pb_Text(hdc, app, x + Pb_S(app, 12), t + Pb_S(app, 46),
+                    Pb_CardFoot(labels[i]), Pb_Color(13), PB_F_TINY);
+    }
+}
+
+static void Pb_PaintNetCards(PbApp *app, PbPane *pane, HDC hdc)
+{
+    WCHAR labels[4][32], values[4][96];
+    const WCHAR *lp[4], *vp[4];
+    COLORREF colors[4];
+    int bars[4] = { 0, 1, 2, 3 };
+    WCHAR a[40], b[40];
+    int i;
+
+    wcscpy(labels[0], L"实时下载");
+    wcscpy(labels[1], L"实时上传");
+    wcscpy(labels[2], L"峰值 D / U");
+    if (app->etwOn) wcscpy(labels[3], L"累计 D / U \x00B7 自 授权");
+    else            wcscpy(labels[3], L"累计 D / U \x00B7 本次运行");
+
+    Pb_FormatSpeedFull(app->net.down, values[0], 96);
+    Pb_FormatSpeedFull(app->net.up, values[1], 96);
+    Pb_FormatSpeedBar(app->net.peakDown, a, 40);
+    Pb_FormatSpeedBar(app->net.peakUp, b, 40);
+    swprintf(values[2], 96, L"%s / %s", a, b);
+    if (app->etwOn) {
+        /* 第 4 格：ETW 累计 = 所有 PID totals 之和（跨重启连续，口径见 etw_totals.json） */
+        double d = 0.0, u = 0.0;
+        for (i = 0; i < app->etw.n; ++i) {
+            d += app->etw.rows[i].down;
+            u += app->etw.rows[i].up;
+        }
+        Pb_FmtBytesC(d, a, 40);
+        Pb_FmtBytesC(u, b, 40);
+        swprintf(values[3], 96, L"%s / %s", a, b);
+    } else {
+        Pb_FmtBytesC(app->net.totalDown, a, 40);
+        Pb_FmtBytesC(app->net.totalUp, b, 40);
+        swprintf(values[3], 96, L"%s / %s", a, b);
+    }
+
+    for (i = 0; i < 4; ++i) {
+        lp[i] = labels[i];
+        vp[i] = values[i];
+        colors[i] = Pb_Color(4);
+    }
+    Pb_PaintCards(app, hdc, PB_CARD_TOP1, lp, vp, colors, bars);
+    (void)pane;
+}
+
+static void Pb_PaintMachCards(PbApp *app, PbPane *pane, HDC hdc)
+{
+    PbSensors *s = &app->sensors;
+    WCHAR labels[4][32], values[4][96];
+    const WCHAR *lp[4], *vp[4];
+    COLORREF colors[4];
+    int bars1[4] = { 0, 1, 2, 3 }, bars2[4] = { 0, 1, 2, 3 };
+    WCHAR t1[24], p1[24], t2[24], p2[24], a[40], b[40];
+    double load1 = NAN, load2 = NAN, ramUsed = NAN, ramLoad = NAN;
+    int i;
+
+    if (app->sensorsValid) {
+        load1 = s->cpu_load; load2 = s->gpu_load;
+        ramUsed = s->ram_used; ramLoad = s->ram_load;
+        Pb_FmtTemp(s->cpu_temp, t1, 24);
+        Pb_FmtPow(s->cpu_power, p1, 24);
+        Pb_FmtTemp(s->gpu_temp, t2, 24);
+        Pb_FmtPow(s->gpu_power, p2, 24);
+        Pb_FmtLoad(s->cpu_load, a, 40);
+        Pb_FmtLoad(s->gpu_load, b, 40);
+    } else {
+        wcscpy(t1, L"-"); wcscpy(p1, L"-"); wcscpy(t2, L"-"); wcscpy(p2, L"-");
+        wcscpy(a, L"-"); wcscpy(b, L"-");
+    }
+
+    wcscpy(labels[0], L"CPU 温度 / 功率");
+    swprintf(values[0], 96, L"%s / %s", t1, p1);
+    colors[0] = Pb_TempColor4(app->sensorsValid ? s->cpu_temp : NAN,
+                              app->cfg.temp_warm, app->cfg.temp_hot, app->cfg.temp_crit);
+    wcscpy(labels[1], L"GPU 温度 / 功率");
+    swprintf(values[1], 96, L"%s / %s", t2, p2);
+    colors[1] = Pb_TempColor4(app->sensorsValid ? s->gpu_temp : NAN,
+                              app->cfg.temp_warm, app->cfg.temp_hot, app->cfg.temp_crit);
+    wcscpy(labels[2], L"负载 CPU / GPU");
+    swprintf(values[2], 96, L"%s / %s", a, b);
+    colors[2] = Pb_Color(4);
+    wcscpy(labels[3], L"内存 已用 / 总");
+    if (isnan(ramUsed)) wcscpy(values[3], L"-");
+    else if (!isnan(ramLoad) && ramLoad > 0.0)
+        swprintf(values[3], 96, L"%.1f GB / %.1f GB \x00B7 %.0f%%",
+                 ramUsed, ramUsed / (ramLoad / 100.0), ramLoad);
+    else swprintf(values[3], 96, L"%.1f GB", ramUsed);
+    colors[3] = Pb_Color(4);
+
+    for (i = 0; i < 4; ++i) { lp[i] = labels[i]; vp[i] = values[i]; }
+    Pb_PaintCards(app, hdc, PB_CARD_TOP1, lp, vp, colors, bars1);
+
+    /* 第二排：进程表汇总 */
+    {
+        double sumR = 0.0, sumW = 0.0;
+        int j, hasIo = 0;
+        for (j = 0; j < app->procUi.n; ++j) {
+            PbProcRow *r = &app->procUi.rows[j];
+            if (!r->ioOK) continue;
+            sumR += r->rateR; sumW += r->rateW;
+            hasIo = 1;
+        }
+        wcscpy(labels[0], L"进程总数");
+        swprintf(values[0], 96, L"%d", app->procUi.n);
+        wcscpy(labels[1], L"进程内存合计");
+        Pb_FmtBytesC(app->procUi.totalWs, values[1], 96);
+        wcscpy(labels[2], L"磁盘读合计");
+        if (hasIo) Pb_FormatSpeedFull(sumR, values[2], 96); else wcscpy(values[2], L"-");
+        wcscpy(labels[3], L"磁盘写合计");
+        if (hasIo) Pb_FormatSpeedFull(sumW, values[3], 96); else wcscpy(values[3], L"-");
+        for (i = 0; i < 4; ++i) { lp[i] = labels[i]; vp[i] = values[i]; colors[i] = Pb_Color(4); }
+        Pb_PaintCards(app, hdc, PB_CARD_TOP2, lp, vp, colors, bars2);
+    }
+    (void)pane;
+}
+
+/* ---------- 状态行 ---------- */
+static void Pb_PaintStatus(PbApp *app, PbPane *pane, HDC hdc, int clientW)
+{
+    RECT rr;
+    WCHAR left[192], right[96];
+    SIZE sz;
+    ULONGLONG age;
+
+    SetRect(&rr, Pb_S(app, 20), Pb_S(app, PB_STATUS_Y),
+            Pb_S(app, 20) + Pb_S(app, PB_TABLE_W), Pb_S(app, PB_STATUS_Y) + 1);
+    FillRect(hdc, &rr, app->brushes[PB_BR_STROKE]);
+
+    age = GetTickCount64() - app->copyMsgTick;
+    if (app->copyMsg[0] && age < 2000) {
+        wcscpy(left, app->copyMsg);
+        Pb_Text(hdc, app, Pb_S(app, 20), Pb_S(app, PB_STATUS_TY), left, Pb_Color(8), PB_F_NOTE);
+    } else {
+        if (app->copyMsg[0] && age >= 2000) app->copyMsg[0] = 0;
+        if (pane->selCount) {
+            swprintf(left, 192, L"已暂停刷新 \x00B7 选中 %d 行", pane->selCount);
+            Pb_Text(hdc, app, Pb_S(app, 20), Pb_S(app, PB_STATUS_TY), left, Pb_Color(8), PB_F_NOTE);
+        } else if (pane->sampling) {
+            Pb_Text(hdc, app, Pb_S(app, 20), Pb_S(app, PB_STATUS_TY),
+                    L"正在采集系统数据\x2026", Pb_Color(8), PB_F_NOTE);
+        } else {
+            Pb_Text(hdc, app, Pb_S(app, 20), Pb_S(app, PB_STATUS_TY), pane->statusLeft,
+                    Pb_Color(5), PB_F_NOTE);
+        }
+    }
+
+    swprintf(right, 96, L"更新于 %s \x00B7 刷新 %gs",
+             pane->kind == PB_KIND_NET ? app->netUpdated : app->procUpdated,
+             app->cfg.interval > 0.0 ? app->cfg.interval : 1.0);
+    SelectObject(hdc, app->fonts[PB_F_NOTE]);
+    GetTextExtentPoint32W(hdc, right, (int)wcslen(right), &sz);
+    {
+        int xRight = Pb_S(app, 20) + Pb_S(app, PB_TABLE_W);
+        /* 客户区可能比 1060 窄（滚动条吃掉宽度）：右端不越过 clientW-4 */
+        if (xRight > clientW - Pb_S(app, 4)) xRight = clientW - Pb_S(app, 4);
+        SetTextColor(hdc, Pb_Color(5));
+        Pb_SelText(hdc, xRight - sz.cx, Pb_S(app, PB_STATUS_TY), right, (int)wcslen(right));
+    }
+}
+
+/* ---------- 主绘制 ---------- */
+void Pb_DetailPaint(HWND hwnd, PbApp *app, PbPane *pane, HDC hdc)
+{
+    RECT rc;
+    HBRUSH ob;
+    int clientW;
+
+    Pb_SelBegin(hwnd);   /* 字符选中：本帧 run 表从这里开始 */
+    GetClientRect(hwnd, &rc);
+    clientW = rc.right - rc.left;
+    ob = (HBRUSH)SelectObject(hdc, app->brushes[PB_BR_BG]);
+    FillRect(hdc, &rc, app->brushes[PB_BR_BG]);
+    SelectObject(hdc, ob);
+    SetBkMode(hdc, TRANSPARENT);
+
+    Pb_Text(hdc, app, Pb_S(app, 20), Pb_S(app, 16),
+            pane->kind == PB_KIND_NET ? L"PulseBar \x00B7 网络监视器"
+                                      : L"PulseBar \x00B7 机器监视器",
+            Pb_Color(4), PB_F_TITLE);
+
+    /* accent 40x3：青 #4FC8E8 -> 紫 #7A6CF0（565 顶点色），失败退实心 */
+    {
+        TRIVERTEX v[2];
+        GRADIENT_RECT mesh;
+        int x = Pb_S(app, 20), y = Pb_S(app, 36);
+        ZeroMemory(v, sizeof(v));
+        v[0].x = x;            v[0].y = y;
+        v[0].Red = 0x4800; v[0].Green = 0x0640; v[0].Blue = 0x001D;
+        v[1].x = x + Pb_S(app, 40); v[1].y = y + Pb_S(app, 3);
+        v[1].Red = 0x7800; v[1].Green = 0x0360; v[1].Blue = 0x001E;
+        mesh.UpperLeft = 0; mesh.LowerRight = 1;
+        if (GradientFill(hdc, v, 2, &mesh, 1, GRADIENT_FILL_RECT_H)) {
+            InterlockedIncrement(&app->gradientOk);
+        } else {
+            RECT rr;
+            InterlockedIncrement(&app->gradientFail);
+            SetRect(&rr, x, y, x + Pb_S(app, 40), y + Pb_S(app, 3));
+            FillRect(hdc, &rr, app->brushes[PB_BR_ACCENT]);
+        }
+    }
+
+    /* 右上角状态文字：ETW 五态的唯一主锚点（托盘菜单只承担动作）。
+       3 稳态（未启用/运行中/不可用）+ 3 瞬态（已授权等待/已取消/启动失败）。
+       失败分两段：0~4s 橙底告警句（含错误码），4s 后转常驻灰句，
+       保证 interval=5s 时也不会整段错过。取消不闪橙：用户拒绝不是错误。 */
+    {
+        const WCHAR *txt;
+        COLORREF col = Pb_Color(5);
+        BOOL warn = FALSE;
+        if (pane->kind != PB_KIND_NET) {
+            if (!app->sensorsValid)
+                txt = L"机器传感器未启用";
+            else if (isnan(app->sensors.cpu_temp) && isnan(app->sensors.gpu_temp))
+                txt = L"负载为本地采样 \x00B7 未开启温度采集（设置里开启）";
+            else if (!app->sensors.admin)
+                txt = L"温度采集中 \x00B7 功率/显存（需管理员权限）";
+            else
+                txt = L"机器采集器运行中 \x00B7 已提权";
+        } else if (app->etwJustOn) {
+            txt = L"ETW 精确统计已启用 \x00B7 累计从 0 起算";   /* 只亮一帧的回执 */
+        } else if (app->etwOn) {
+            /* "运行中"必须附带"确实收到了事件"。2026-12-08 真机实测：会话建得起、
+               启用被接受，但 Kernel-Network 全程零事件（实时/文件/两种启用参数全零），
+               同一秒另一提供者能实时收 633 条 → 回调链路是好的，是这台机器不发这个事件。
+               这种状态说"运行中"就是撒谎，8s 后改说"未返回事件"。 */
+            if (app->etw.calls <= 0 && app->etwOnTick &&
+                (GetTickCount64() - app->etwOnTick) > PB_ETW_BOOT_MS)
+                txt = L"ETW 已启用 \x00B7 本机未返回事件";
+            else
+                txt = L"ETW 精确统计：运行中";
+        } else if (app->etwMsg[0] &&
+                   (GetTickCount64() - app->etwMsgTick) < PB_ETW_WARN_MS) {
+            txt = app->etwMsg;
+            warn = TRUE;
+        } else if (app->etwRequested) {
+            txt = L"ETW 已授权 \x00B7 等待采集器";   /* 写了 UAC 但首帧还没落盘 */
+        } else if (app->etwMsg2[0]) {
+            txt = app->etwMsg2;                     /* 常驻，不回退成"托盘菜单开启" */
+        } else {
+            txt = L"ETW 未启用 \x00B7 托盘菜单开启";
+        }
+        if (warn) col = Pb_Color(8);
+        Pb_TextRight(hdc, app, Pb_S(app, 1060), Pb_S(app, 14), txt, col, PB_F_NOTE);
+    }
+
+    /* 标题下分隔线 2px（:1509 的 _rect(20,58,1060,60)） */
+    {
+        RECT rr;
+        SetRect(&rr, Pb_S(app, 20), Pb_S(app, 58),
+                Pb_S(app, 20) + Pb_S(app, PB_TABLE_W), Pb_S(app, 60));
+        FillRect(hdc, &rr, app->brushes[PB_BR_STROKE]);
+    }
+
+    if (pane->kind == PB_KIND_NET) Pb_PaintNetCards(app, pane, hdc);
+    else                           Pb_PaintMachCards(app, pane, hdc);
+
+    /* 筛选组 | 排序组 1px 竖线 */
+    {
+        RECT rr;
+        int rowY = Pb_S(app, pane->kind == PB_KIND_NET ? PB_ROW_NET : PB_ROW_MACH);
+        SetRect(&rr, Pb_S(app, PB_FILTER_SEP_X), rowY + Pb_S(app, 6),
+                Pb_S(app, PB_FILTER_SEP_X) + 1, rowY + Pb_S(app, PB_SORT_H) - Pb_S(app, 6));
+        FillRect(hdc, &rr, app->brushes[PB_BR_STROKE]);
+    }
+
+    Pb_PaintStatus(app, pane, hdc, clientW);
+    Pb_TableDraw(app, pane, hdc);
+}
+
+/* ---------- 显示/隐藏（:1999-2021） ---------- */
+void Pb_DetailOpen(PbApp *app, int kind, BOOL show)
+{
+    PbPane *pane = &app->panes[kind];
+    if (!pane->hwnd) return;
+    if (!show) {
+        pane->visible = FALSE;
+        ShowWindow(pane->hwnd, SW_HIDE);
+        return;
+    }
+    if (!pane->visible) {
+        pane->visible = TRUE;
+        ShowWindow(pane->hwnd, SW_SHOW);
+        if (kind == PB_KIND_NET) {
+            Pb_ConnRows(&app->conns);
+            Pb_TableBuildView(app, pane);
+        } else {
+            Pb_TableBuildView(app, pane);   /* worker 下一轮 2s 内补数 */
+        }
+        SetForegroundWindow(pane->hwnd);
+    }
+    InvalidateRect(pane->hwnd, NULL, TRUE);
+}
+
+void Pb_DetailToggle(PbApp *app, int kind)
+{
+    Pb_DetailOpen(app, kind, !app->panes[kind].visible);
+}

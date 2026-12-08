@@ -1,0 +1,33 @@
+/* 应用图标 + 版本信息。
+   不 #include <windows.h>：windres 的预处理器对带空格的 MinGW 路径处理有缺陷，
+   直接写死常量数值可绕开，rc 语法关键字（ICON/VERSIONINFO 等）由 windres 内建识别。 */
+
+1 ICON "app.ico"
+
+1 VERSIONINFO
+ FILEVERSION    1,3,0,0
+ PRODUCTVERSION 1,3,0,0
+ FILEFLAGSMASK  0x3fL
+ FILEFLAGS      0
+ FILEOS         0x40004L
+ FILETYPE       0x1L
+ FILESUBTYPE    0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404b0"
+        BEGIN
+            VALUE "CompanyName",      "PulseBar"
+            VALUE "FileDescription",  "PulseBar - taskbar net speed and machine status"
+            VALUE "FileVersion",      "1.3.0.0"
+            VALUE "InternalName",     "PulseBar"
+            VALUE "OriginalFilename", "PulseBar.exe"
+            VALUE "ProductName",      "PulseBar"
+            VALUE "ProductVersion",   "1.3.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0804, 1200
+    END
+END

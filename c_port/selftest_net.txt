@@ -1,0 +1,4 @@
+NET_OK p95_ms=0.95 p95_net_ms=0.45 rows=324 iters=100 warmup=5 total_ms=95.4
+buf rounds=100 eisr=420 retried=420 unretried=0 conn_err=0
+tables=tcp4/256 tcp6/14 udp4/34 udp6/20
+fixture=on down=1000 up=2000 age_ms=0 rc=0 | fixture=off down=- up=- fallback_ms=0.5 rc=3 state_clean=1 state_writers=0 basis=exists

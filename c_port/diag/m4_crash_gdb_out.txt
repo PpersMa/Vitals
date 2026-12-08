@@ -1,0 +1,49 @@
+'import sitecustomize' failed; use -v for traceback
+Argument required (expression to compute).
+[New Thread 36172.0x9064]
+warning: [TSBX] tsbx.dll loaded successfully! (PID=36172)
+warning: [TSBX] Shared memory name: Local\LiteSandbox_37552_291d50c0-f59a-4829-8494-f12f696e7faf_H6CvBNH7VtdO9ueP
+warning: [TSBX] Shared memory verified OK (payload=9867 bytes, crc=0x43F0F477)
+warning: [TSBX] IpcProvider -> pipe 'WorkBuddy_SandboxCenter_f9c58142feee4001_4128' (decision-fail=fail-open(ipc_fail), 79 local rules, default_action=3)
+warning: [TSBX] Rules loaded: 79 file rules, ipc.uid=set, isolation=[]
+warning: [TSBX] Network policy: enabled default=allow allow_ips=0+0 deny_ips=0+0 (v4+v6)
+warning: [TSBX] Audit shared memory active (LSBOX_AUDIT_SHMEM)
+warning: [TSBX] 强制排除名单：0 条前缀
+warning: [TSBX] Suspended 0 other threads before hook install
+warning: [TSBX] vfs=0
+warning: [LSHOOK INFO]  Hook engine initialized (Windows version: 1000)
+warning: [TSBX][cap] A/B installed x11
+warning: [TSBX] File hooks installed: 14/14
+warning: [TSBX] Hooking CreateProcessInternalW from kernelbase.dll
+warning: [TSBX] CreateProcessInternalW hook installed
+warning: [TSBX] Process hook installed: 1/1
+warning: [TSBX] Initialization complete (M7)
+warning: [TSBX][cap] A no-sd: \??\pipe\WorkBuddy_SandboxCenter_f9c58142feee4001_4128
+warning: [TSBX] NET hooks installed: 5/5
+warning: [TSBX] DNS hooks installed: 3/3
+warning: [TSBX] white_process: no match for self_path='\Device\HarddiskVolume8\WorkBuddy\2026-11-26-20-39-16\netspeed-lite\c_port\dist\PulseBar_dbg.exe' self_cmd='"L:\WorkBuddy\2026-11-26-20-39-16\netspeed-lite\c_port\dist\PulseBar_dbg.exe" '
+warning: [TSBX][early] calling stage2
+warning: [TSBX][early] A/B installed x11
+warning: [TSBX][early] stage2 returned
+warning: [TSBX][early] A no-sd: \??\pipe\WorkBuddy_SandboxCenter_f9c58142feee4001_4128
+warning: [TSBX][cap] B miss: \RPC Control
+warning: [TSBX][cap] A no-sd: Local\SM0:36172:304:WilStaging_02
+warning: [TSBX][cap] A no-sd: Local\SM0:36172:304:WilStaging_02
+[New Thread 36172.0x2598]
+warning: [TSBX][cap] A no-sd: \??\pipe\GmdAslLogger
+warning: [TSBX][cap] pipe open FAIL: \??\pipe\GmdAslLogger st=0xc0000034
+
+Thread 1 received signal SIGSEGV, Segmentation fault.
+Pb_BtnProc (hwnd=0x59097a, msg=15, wp=0, lp=0) at src\wndproc.c:45
+45	    PbPane *pane = app ? Pb_PaneOf(app, GetParent(hwnd)) : NULL;
+#0  Pb_BtnProc (hwnd=0x59097a, msg=15, wp=0, lp=0) at src\wndproc.c:45
+#1  0x00007ffcd1fcef5c in USER32!CallWindowProcW () from C:\Windows\System32\user32.dll
+#2  0x00007ffcd1fce8cc in USER32!DispatchMessageW () from C:\Windows\System32\user32.dll
+#3  0x00007ffcd1fe10e3 in USER32!SendMessageTimeoutW () from C:\Windows\System32\user32.dll
+#4  0x00007ffcd3731424 in ntdll!KiUserCallbackDispatcher () from C:\Windows\SYSTEM32\ntdll.dll
+#5  0x00007ffcd0e51704 in win32u!NtUserDispatchMessage () from C:\Windows\System32\win32u.dll
+#6  0x00007ffcd1fce7b1 in USER32!DispatchMessageW () from C:\Windows\System32\user32.dll
+#7  0x000000000040f831 in Pb_Run (hInst=hInst@entry=0x400000, selftest=selftest@entry=0) at src\main.c:813
+#8  0x00000000004141dd in wWinMain (hInst=0x400000, hPrev=<optimized out>, lpCmdLine=<optimized out>, nCmdShow=<optimized out>) at src\main.c:830
+#9  0x00000000004013df in __tmainCRTStartup ()
+#10 0x00000000004014eb in WinMainCRTStartup ()

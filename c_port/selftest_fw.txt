@@ -1,0 +1,1 @@
+FW_QUERY n=4 scanned=1646 path=C:\Users\YAMA\AppData\Local\Programs\WorkBuddy\versions\5.12.3\WorkBuddy-app.exe
