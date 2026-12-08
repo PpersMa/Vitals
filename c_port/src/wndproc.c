@@ -333,7 +333,7 @@ void Pb_RowMenuShow(PbApp *app, PbPane *pane, int viewRow, POINT pt)
            - Win10 任务管理器也没有搜索框（搜索是 Win11 22H2 才加的）。
            所以"打开就精确选中该 PID"在 Win10 + 原版 taskmgr 上不存在可行路径。
            能做的最好两档：
-             1) 装了 Process Explorer（Sysinternals）→ procexp /select <pid> 真定位；
+             1) 装了 Process Explorer（Sysinternals）→ procexp /s:<pid> 真定位；
              2) 没装 → 把 PID 复制到剪贴板再打开任务管理器，用户 Ctrl+F 或按 PID 排序即到。
            不做 UI 自动化硬塞：Win10 taskmgr 是提权 + 自绘列表，模拟输入会被 UIPI 挡，
            且版本一变就坏，属于"看着高级实际不可靠"的路子。 */
@@ -362,8 +362,11 @@ void Pb_RowMenuShow(PbApp *app, PbPane *pane, int viewRow, POINT pt)
             for (k = 0; k < npe; ++k) {
                 if (GetFileAttributesW(pe[k]) == INVALID_FILE_ATTRIBUTES) continue;
                 {
+                    /* procexp 的选择参数是 /s:<PID>（不是 /select）。
+                       写成 /select 会弹出 "Usage: Process Explorer ... /s:<PID>"
+                       的用法框——2026-12-08 实测踩过。 */
                     WCHAR arg[64];
-                    swprintf(arg, 64, L"/select %lu", (unsigned long)pid);
+                    swprintf(arg, 64, L"/s:%lu", (unsigned long)pid);
                     ShellExecuteW(NULL, L"open", pe[k], arg, NULL, SW_SHOWNORMAL);
                 }
                 hit = 1;

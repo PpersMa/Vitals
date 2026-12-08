@@ -229,8 +229,8 @@ static const WCHAR *Pb_CardFoot(const WCHAR *label)
        原先是按前缀一律返回"跨重启"，导致"· 本次运行"底下写着跨重启，自相矛盾。 */
     if (!wcsncmp(label, L"累计", 2))
         return wcsstr(label, L"本次运行") ? L"本次进程内累计" : L"跨重启连续累计";
-    if (!wcscmp(label, L"合计下载 \x00B7 进程")) return L"下表 ↓实时 逐行相加";
-    if (!wcscmp(label, L"合计上传 \x00B7 进程")) return L"下表 ↑实时 逐行相加";
+    if (!wcscmp(label, L"合计下载 \x00B7 进程")) return L"下表逐行相加 \x00B7 不含回环";
+    if (!wcscmp(label, L"合计上传 \x00B7 进程")) return L"下表逐行相加 \x00B7 不含回环";
     if (!wcscmp(label, L"网卡 D / U \x00B7 全流量")) return L"含 UDP / IPv6 / 系统进程";
     if (!wcscmp(label, L"CPU 温度 / 功率")) return L"封装温度 \x00B7 封装功耗";
     if (!wcscmp(label, L"GPU 温度 / 功率")) return L"显卡温度 \x00B7 板卡功耗";
@@ -286,6 +286,8 @@ static void Pb_PaintNetCards(PbApp *app, PbPane *pane, HDC hdc)
 
     /* 四格口径固定，不随开关变文案——文案一变比数字对不上更让人怀疑数据。
        1/2 = 进程合计（与下表 ↓/↑ 实时列同源，逐行相加，所以必然对得上）
+             已剔除 127.0.0.0/8 本机回环：回环不经过网卡，算进来会让进程合计
+             大于网卡全流量（2026-12-08 实测本机 87.9% 的 ESTATS 字节是回环）。
        3   = 网卡实时（GetIfTable2 全部网卡，含 UDP / IPv6 / 系统进程）
        4   = 累计（进程统计开启时取行累计之和，否则取网卡累计）
        两套口径同屏并列，差额就是"没归因到进程的部分"，一眼可见，不必猜。 */

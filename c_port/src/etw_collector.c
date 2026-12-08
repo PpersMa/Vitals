@@ -135,6 +135,14 @@ static EstConn g_est[EST_MAX];
 static int     g_estN = 0;
 static volatile LONG g_srcMode = 0;   /* 0=ETW  1=ESTATS 备用源 */
 static LONG    g_estOk = 0, g_estSetFail = 0;   /* 累计成功/开统计失败次数，日志自证 */
+/* 本机回环流量累计：只用于自证，不计入任何进程行。
+   2026-12-08 实测：本机 ESTATS 字节里 87.9% 走 127.0.0.1，把它们算进进程行会让
+   「进程合计」大于「网卡全流量」——物理上不可能的数字，用户第一眼就会觉得是假数据。 */
+static ULONGLONG g_loopIn = 0, g_loopOut = 0;
+static LONG      g_loopEvents = 0;     /* ETW 侧被剔除的回环事件数 */
+
+/* MIB_TCPROW 的地址是网络序，首字节 127 即 127.0.0.0/8 */
+static int EstIsLoop(DWORD a) { return (a & 0xFFu) == 127u; }
 
 DWORD WINAPI SetPerTcpConnectionEStats(PMIB_TCPROW Row, TCP_ESTATS_TYPE EstatsType,
     PUCHAR Rw, ULONG RwVersion, ULONG RwSize, ULONG Offset);
@@ -162,7 +170,7 @@ static void EstSample(void)
         MIB_TCPROW row;
         TCP_ESTATS_DATA_RW_v0 rw;
         TCP_ESTATS_DATA_ROD_v0 rod;
-        int j, found = -1;
+        int j, found = -1, lp;
 
         pid = tab->table[i].dwOwningPid;
         if (pid == 0 || pid == 4) continue;      /* Idle / System 无意义 */
@@ -171,6 +179,9 @@ static void EstSample(void)
            若把这些失败也计进 g_estSetFail，就会出现「明明有管理员权限、只是恰好没有
            活跃连接」时被误判成「精确统计不可用 · 需管理员权限」——界面说谎比没数据更糟。 */
         if (tab->table[i].dwState != MIB_TCP_STATE_ESTAB) continue;
+
+        /* 两端都是 127.x：本机回环，不经过网卡 */
+        lp = EstIsLoop(tab->table[i].dwLocalAddr) && EstIsLoop(tab->table[i].dwRemoteAddr);
 
         row.dwState      = tab->table[i].dwState;
         row.dwLocalAddr  = tab->table[i].dwLocalAddr;
@@ -206,6 +217,9 @@ static void EstSample(void)
                 g_est[found].pid = pid;
                 g_est[found].in = 0; g_est[found].out = 0;
             }
+            /* 4-tuple 在 Windows 上会被快速复用，同一对端口可能前后属于不同进程。
+               命中旧条目时必须刷 pid，否则字节会记到上一个进程头上。 */
+            g_est[found].pid = pid;
             g_est[found].enabled = 1;
             g_est[found].baseline = 1;   /* 本帧只取基线，不计增量（刚开启时值可能含历史） */
         }
@@ -229,8 +243,15 @@ static void EstSample(void)
             ULONG64 di   = rod.DataBytesIn  > g_est[found].in  ? rod.DataBytesIn  - g_est[found].in  : 0;
             ULONG64 dout = rod.DataBytesOut > g_est[found].out ? rod.DataBytesOut - g_est[found].out : 0;
             if (di || dout) {
-                Slot *s = SlotOf(pid, 1);        /* 与 ETW 共用同一张表，WriteStats 无需改 */
-                if (s) { s->down += di; s->up += dout; }
+                /* 回环不进进程行（见 g_loopIn 注释）。本机程序互传的内网 IP 访问
+                   （如 192.168.x.x 打自己）算真实网卡流量，不在此列。 */
+                if (lp) {
+                    g_loopIn += di;
+                    g_loopOut += dout;
+                } else {
+                    Slot *s = SlotOf(pid, 1);    /* 与 ETW 共用同一张表，WriteStats 无需改 */
+                    if (s) { s->down += di; s->up += dout; }
+                }
             }
         }
         g_est[found].in = rod.DataBytesIn;
@@ -273,6 +294,16 @@ static VOID WINAPI OnEvent(PEVENT_RECORD ev)
     memcpy(&pid, (const BYTE *)ev->UserData + 0, 4);
     memcpy(&size, (const BYTE *)ev->UserData + 4, 4);
     if (pid == 0 || pid > 0x00FFFFFF || size == 0 || size > MAXBUF) return;
+
+    /* 回环在这条路也要剔除，否则换到能收事件的机器上「进程合计 > 网卡全流量」会重现。
+       Kernel-Network 的 TcpIp 事件负载：pid(4) size(4) daddr(4) saddr(4) dport(2) sport(2)。
+       本机该提供者全程零事件，这段没有实跑验证过——布局按公开文档，长度不够就不判。 */
+    if (ev->UserDataLength >= 16) {
+        DWORD daddr, saddr;
+        memcpy(&daddr, (const BYTE *)ev->UserData + 8, 4);
+        memcpy(&saddr, (const BYTE *)ev->UserData + 12, 4);
+        if (EstIsLoop(daddr) && EstIsLoop(saddr)) { ++g_loopEvents; return; }
+    }
 
     s = SlotOf(pid, 1);
     if (s) {
@@ -534,10 +565,11 @@ static void WriteStats(const WCHAR *dir, double dt, int enabled, const WCHAR *er
        cb=0 是回调根本没被调用（会话/OpenTrace 层）；
        cb>0 而 raw=0 是收到了但在回调里被过滤（事件 ID 判定错）。
        新字段一律追加在末尾，前 6 位位置不变，读侧按索引取不受影响。 */
-    n += _snprintf(buf + n, cap - n, "},\"dbg\":[%ld,%ld,%d,%ld,%d,%d,%ld,%ld,%ld,%ld],\"src\":\"%s\"}\n",
+    n += _snprintf(buf + n, cap - n, "},\"dbg\":[%ld,%ld,%d,%ld,%d,%d,%ld,%ld,%ld,%ld],\"loop\":[%llu,%llu],\"src\":\"%s\"}\n",
                    (long)g_events, (long)g_netEvents, rows, (long)g_pumpDone,
                    g_enableAlt, g_startExisting, (long)g_cbCalls,
                    (long)g_srcMode, (long)g_estOk, (long)g_estSetFail,
+                   g_loopIn, g_loopOut,
                    g_srcMode ? "estats" : "etw");
 
     _snwprintf(path, MAX_PATH, L"%s%s", dir, L"etw_stats.json");
