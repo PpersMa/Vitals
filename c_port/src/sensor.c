@@ -281,7 +281,8 @@ int Pb_SensorSample(PbSensors *out)
     if (!out) return 1;
     Pb_SensorInit(out);                 /* 全 NaN 起底：拿不到的字段保持 '-' */
 
-    Pb_StateDir(dir, MAX_PATH);
+    /* 采集器写的是桥接目录（它认旧名 NetSpeedLite），不是本程序的状态目录 */
+    Pb_MachineDir(dir, MAX_PATH);
     if (dir[0]) {
         swprintf(path, MAX_PATH, L"%s%s", dir, PB_MACHINE_FILE);
         rc = Pb_SensorReadFile(path, &file);

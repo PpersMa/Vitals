@@ -339,6 +339,15 @@ BOOL  Pb_FlagPath(const WCHAR *name, WCHAR *out, DWORD cch);
 BOOL  Pb_FlagWrite(const WCHAR *name);   /* 建/清空 flag（内容写一个 1） */
 BOOL  Pb_FlagClear(const WCHAR *name);
 BOOL  Pb_FlagExists(const WCHAR *name);
+
+/* 采集器桥接目录（尾带反斜杠）。VitalsMachine.exe 是 PyInstaller 打的预编译包，
+   内部路径写死 machine_collector.py:22 的 "NetSpeedLite"，改不了；主程序改名到
+   Vitals 之后两边各看各的目录，温度因此恒 '-'。跨进程只走两个文件：
+   machine_stats.json（采集器写、本程序读）与 machine_stop.flag（本程序写、采集器读），
+   这两个就固定走桥接目录，其余状态仍在本程序自己的状态目录里。 */
+void  Pb_MachineDir(WCHAR *dir, DWORD cch);
+BOOL  Pb_FlagWriteIn(const WCHAR *dir, const WCHAR *name);
+BOOL  Pb_FlagClearIn(const WCHAR *dir, const WCHAR *name);
 int   Pb_EtwRead(PbEtwSnap *out);        /* 读 etw_stats.json；调用方负责 free(out->rows) */
 void  Pb_EtwFree(PbEtwSnap *out);
 

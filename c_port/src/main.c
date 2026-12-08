@@ -863,6 +863,15 @@ int Pb_UiSelftest(HINSTANCE hInst)
         printf("dpi144=UNVERIFIED reason=no_150pct_display hint=run --selftest=dpi --dpi-sim=144\n");
 
     if (g_shot) {
+        /* 上图前补一次真实采样：自检主体用合成数据验几何，出图若也是合成数据，
+           温度恒 '-'、网速恒 0，就分不清"没接上采集器"还是"布局正常"。 */
+        app.sensorsValid = (Pb_SensorSample(&app.sensors) == 0);
+        Pb_NetSample(&app.net);
+        printf("shot_live sensors_valid=%d cpu=%s gpu=%s temp_cpu=%.1f temp_gpu=%.1f\n",
+               app.sensorsValid,
+               isnan(app.sensors.cpu_load) ? "nan" : "ok",
+               isnan(app.sensors.gpu_load) ? "nan" : "ok",
+               app.sensors.cpu_temp, app.sensors.gpu_temp);
         Pb_SavePaneBmp(&app, netP, "ui_net.bmp");
         Pb_SavePaneBmp(&app, machP, "ui_mach.bmp");
     }

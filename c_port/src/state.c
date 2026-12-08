@@ -4,6 +4,7 @@
 #include <shlobj.h>
 
 #define PB_SUBDIR L"\\Vitals\\"
+#define PB_MACH_SUBDIR L"\\NetSpeedLite\\"   /* 采集器认的目录，见 Pb_MachineDir 注释 */
 #define PB_FIXTURE L"selftest_net_fixture.json"
 
 static const WCHAR *PB_REAL_FILES[3] = {
@@ -25,6 +26,21 @@ void Pb_StateDir(WCHAR *dir, DWORD cch)
     wcscat(dir, PB_SUBDIR);
 }
 
+/* 采集器桥接目录：沿用旧名 NetSpeedLite，不是笔误。
+   VitalsMachine.exe 是 PyInstaller 打的预编译包，machine_collector.py:22 把
+   os.path.join(%LOCALAPPDATA%, "NetSpeedLite") 写死在字节码里，本程序无法改。
+   v0.1 改名后主程序读 Vitals、采集器仍写 NetSpeedLite，两边对不上，
+   读到的永远是启动那一刻迁移过来的旧帧，5 秒后判过期 → 温度恒 '-'。
+   所以跨进程交换的两个文件固定走它认的目录，别的状态仍归 Vitals。 */
+void Pb_MachineDir(WCHAR *dir, DWORD cch)
+{
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", dir, cch);
+    if (n == 0 || n >= cch) { dir[0] = 0; return; }
+    if (wcslen(dir) + wcslen(PB_MACH_SUBDIR) + 1 >= cch) { dir[0] = 0; return; }
+    wcscat(dir, PB_MACH_SUBDIR);
+    CreateDirectoryW(dir, NULL);   /* 旧目录被用户清掉也能自愈 */
+}
+
 /* v0.1 改名：状态目录 NetSpeedLite → Vitals。
    首次启动把旧目录里的状态文件搬过来，不复制、不覆盖：搬完旧目录自然变空，
    用户已有的累计流量与配置不会因为改名而归零。
@@ -33,16 +49,26 @@ void Pb_StateMigrate(void)
 {
     static const WCHAR *files[] = {
         L"config.json", L"etw_stats.json", L"etw_totals.json",
-        L"etw_auto.flag", L"machine_enable.flag", L"machine_stats.json",
+        L"etw_auto.flag", L"machine_enable.flag",
         L"app_run.log", L"etw_run.log"
     };
     WCHAR base[MAX_PATH], oldd[MAX_PATH], newd[MAX_PATH], o[MAX_PATH], n[MAX_PATH];
     DWORD i, len = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
 
     if (len == 0 || len >= MAX_PATH) return;
+    swprintf(newd, MAX_PATH, L"%s\\Vitals", base);
+
+    /* 僵尸帧清理：machine_stats.json 不再随改名迁移——采集器只写它认的旧目录，
+       搬到 Vitals 只会留一个永不更新的过期帧，5 秒后判失效、温度恒 '-'。
+       v0.1 正好撞了这一枪，这里把已经搬过来的当场删掉，读路径见 Pb_MachineDir。 */
+    {
+        WCHAR stale[MAX_PATH];
+        swprintf(stale, MAX_PATH, L"%s\\machine_stats.json", newd);
+        if (GetFileAttributesW(stale) != INVALID_FILE_ATTRIBUTES) DeleteFileW(stale);
+    }
+
     swprintf(oldd, MAX_PATH, L"%s\\NetSpeedLite", base);
     if (GetFileAttributesW(oldd) == INVALID_FILE_ATTRIBUTES) return;
-    swprintf(newd, MAX_PATH, L"%s\\Vitals", base);
     CreateDirectoryW(newd, NULL);
 
     for (i = 0; i < sizeof(files) / sizeof(files[0]); ++i) {
@@ -242,6 +268,32 @@ BOOL Pb_FlagExists(const WCHAR *name)
     if (!Pb_FlagPath(name, path, MAX_PATH)) return FALSE;
     a = GetFileAttributesW(path);
     return a != INVALID_FILE_ATTRIBUTES;
+}
+
+/* 指定目录的 flag 写/清：只有 machine_stop.flag 需要发到采集器认的目录，
+   其余 flag 都是本程序私有的，继续走 Pb_StateDir。 */
+BOOL Pb_FlagWriteIn(const WCHAR *dir, const WCHAR *name)
+{
+    WCHAR path[MAX_PATH];
+    HANDLE h;
+    DWORD n = 0;
+    if (!dir || !dir[0] || wcslen(dir) + wcslen(name) + 1 > MAX_PATH) return FALSE;
+    swprintf(path, MAX_PATH, L"%s%s", dir, name);
+    h = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return FALSE;
+    WriteFile(h, "1", 1, &n, NULL);
+    CloseHandle(h);
+    return TRUE;
+}
+
+BOOL Pb_FlagClearIn(const WCHAR *dir, const WCHAR *name)
+{
+    WCHAR path[MAX_PATH];
+    if (!dir || !dir[0] || wcslen(dir) + wcslen(name) + 1 > MAX_PATH) return FALSE;
+    swprintf(path, MAX_PATH, L"%s%s", dir, name);
+    if (DeleteFileW(path)) return TRUE;
+    return GetLastError() == ERROR_FILE_NOT_FOUND;
 }
 
 /* 取 "key": 之后的值起点；局部实现，避免动 jsonlite 的 static 作用域 */

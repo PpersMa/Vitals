@@ -110,7 +110,12 @@ CPU / GPU 负载、内存占用由主程序自己采样，不依赖外部组件�
 
 温度 / 功率 / 显存需要采集器（右键托盘 → 设置… → 机器温度 → 开启采集）。
 采集器是 VitalsMachine.exe，LibreHardwareMonitor 后端，每秒写
-  %LOCALAPPDATA%\Vitals\machine_stats.json
+
+  %LOCALAPPDATA%\NetSpeedLite\machine_stats.json
+
+这个目录名是故意保留旧版名字的：采集器是打包好的预编译程序，内部把这个路径
+写死了，改不了。主程序自己的配置与统计仍在 %LOCALAPPDATA%\Vitals\，
+只有采集数据与“停止采集”标记走那个目录。
 主程序只读这个文件，从不自己加载驱动。
 
   · 温度不需要管理员权限，开采集不弹 UAC；
@@ -140,13 +145,18 @@ Program Files 这类只读位置）：
     config.json          字号、刷新间隔、温度阈值、etw_auto
     etw_stats.json       每进程流量（实时 + 累计），含 loop 剔除量
     etw_totals.json      跨重启的累计基线
-    machine_stats.json   温度/功率/显存帧（采集器写，主程序只读）
     machine_enable.flag  温度采集开关（文件存在＝开启）
-    machine_stop.flag    停止标记（采集器看到就退出）
     app_run.log / etw_run.log   运行留痕
 
+和采集器交换的只有两个文件，在 %LOCALAPPDATA%\NetSpeedLite\（目录名沿用
+旧版，原因见上一节）：
+
+    machine_stats.json   温度/功率/显存帧（采集器写，主程序只读）
+    machine_stop.flag    停止标记（主程序写，采集器看到就退出）
+
 从旧版本升级的第一次启动，会把 %LOCALAPPDATA%\NetSpeedLite\ 里的配置与累计
-搬到新目录，统计不清零。
+搬到新目录，统计不清零。采集数据帧不搬——它每秒由采集器重写，搬到新目录只会
+留下一个永不更新的过期帧。
 
 
 八、卸载

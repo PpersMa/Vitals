@@ -46,8 +46,9 @@ static int MachineLaunch(void)
     WCHAR exe[MAX_PATH], dir[MAX_PATH];
     INT_PTR rc;
     if (!MachineExePath(exe, MAX_PATH)) return 1;
-    Pb_FlagClear(SET_MACH_STOP);
-    Pb_StateDir(dir, MAX_PATH);
+    /* 停止标记必须写在采集器认的目录里，否则旧标记残留会让新实例一启动就自杀 */
+    Pb_MachineDir(dir, MAX_PATH);
+    Pb_FlagClearIn(dir, SET_MACH_STOP);
     rc = (INT_PTR)ShellExecuteW(NULL, L"open", exe, NULL,
                                 dir[0] ? dir : NULL, SW_HIDE);
     Pb_Trace(L"machine: launch rc=%ld exe=%ls", (long)rc, exe);
@@ -60,7 +61,7 @@ void Pb_MachineAutoStart(void)
     PbSensors s;
     if (!Pb_MachineOn()) return;
     /* 已有活实例（状态帧新鲜且 enabled）就不重复拉起，避免两个采集器同时写文件 */
-    Pb_StateDir(dir, MAX_PATH);
+    Pb_MachineDir(dir, MAX_PATH);
     if (dir[0]) {
         swprintf(path, MAX_PATH, L"%s%s", dir, L"machine_stats.json");
         if (Pb_SensorReadFile(path, &s) == 0 && s.enabled) {
@@ -73,8 +74,10 @@ void Pb_MachineAutoStart(void)
 
 void Pb_MachineShutdown(void)
 {
+    WCHAR dir[MAX_PATH];
     if (!Pb_MachineOn()) return;
-    Pb_FlagWrite(SET_MACH_STOP);
+    Pb_MachineDir(dir, MAX_PATH);
+    Pb_FlagWriteIn(dir, SET_MACH_STOP);
     Pb_Trace(L"machine: shutdown -> stop flag");
 }
 
@@ -720,8 +723,10 @@ static LRESULT CALLBACK Pb_SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         }
         if (hit == 54) {
             if (Pb_MachineOn()) {
+                WCHAR mdir[MAX_PATH];
                 Pb_FlagClear(SET_MACH_ENABLE);
-                Pb_FlagWrite(SET_MACH_STOP);
+                Pb_MachineDir(mdir, MAX_PATH);
+                Pb_FlagWriteIn(mdir, SET_MACH_STOP);
                 wcscpy(g_setMsg, L"已停止机器温度采集，温度格回退 -");
             } else {
                 int mrc = MachineLaunch();
