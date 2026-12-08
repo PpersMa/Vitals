@@ -229,9 +229,9 @@ static const WCHAR *Pb_CardFoot(const WCHAR *label)
        原先是按前缀一律返回"跨重启"，导致"· 本次运行"底下写着跨重启，自相矛盾。 */
     if (!wcsncmp(label, L"累计", 2))
         return wcsstr(label, L"本次运行") ? L"本次进程内累计" : L"跨重启连续累计";
-    if (!wcscmp(label, L"合计下载 \x00B7 进程")) return L"仅 TCP \x00B7 不含回环 / UDP";
-    if (!wcscmp(label, L"合计上传 \x00B7 进程")) return L"仅 TCP \x00B7 不含回环 / UDP";
-    if (!wcscmp(label, L"网卡 D / U \x00B7 全流量")) return L"含 UDP / IPv6 / 系统进程";
+    if (!wcscmp(label, L"网卡下载 \x00B7 实时")) return L"全流量 \x00B7 与任务栏同源";
+    if (!wcscmp(label, L"网卡上传 \x00B7 实时")) return L"全流量 \x00B7 与任务栏同源";
+    if (!wcscmp(label, L"进程归因 D / U"))     return L"下表逐行相加 \x00B7 不含回环 UDP";
     if (!wcscmp(label, L"CPU 温度 / 功率")) return L"封装温度 \x00B7 封装功耗";
     if (!wcscmp(label, L"GPU 温度 / 功率")) return L"显卡温度 \x00B7 板卡功耗";
     if (!wcscmp(label, L"负载 CPU / GPU")) return L"实时利用率";
@@ -289,56 +289,69 @@ static void Pb_PaintCards(PbApp *app, HWND hwnd, HDC hdc, int top, const WCHAR *
     }
 }
 
-static void Pb_PaintNetCards(PbApp *app, PbPane *pane, HDC hdc)
+/* 网络数值的唯一取数入口：任务栏（bar.c）与网络详情四格共用这一个函数。
+   2026-12-09 用户报「任务栏 860 B/s、卡片 407 B/s」——两处都写着总量，一个取
+   网卡 GetIfTable2、一个取进程行求和（仅 TCP 不含回环），永远不可能相等。
+   现在 idx 0/1 固定取 app->net.down/up 且两边都调本函数，结构上无法再分叉；
+   进程归因退到 idx 2，标签明写「进程归因」，与 0/1 的差额即未归因部分。 */
+void Pb_NetCardValue(const PbApp *app, int idx, WCHAR *buf, int cch)
 {
-    WCHAR labels[4][32], values[4][96];
-    const WCHAR *lp[4], *vp[4];
-    COLORREF colors[4];
-    int bars[4] = { 0, 1, 2, 3 };
     WCHAR a[40], b[40];
-    double sumD, sumU, totD, totU;
+    double sumD = 0.0, sumU = 0.0, totD = 0.0, totU = 0.0;
     int i;
 
-    /* 四格口径固定，不随开关变文案——文案一变比数字对不上更让人怀疑数据。
-       1/2 = 进程合计（与下表 ↓/↑ 实时列同源，逐行相加，所以必然对得上）
-             已剔除 127.0.0.0/8 本机回环：回环不经过网卡，算进来会让进程合计
-             大于网卡全流量（2026-12-08 实测本机 87.9% 的 ESTATS 字节是回环）。
-       3   = 网卡实时（GetIfTable2 全部网卡，含 UDP / IPv6 / 系统进程）
-       4   = 累计（进程统计开启时取行累计之和，否则取网卡累计）
-       两套口径同屏并列，差额就是"没归因到进程的部分"，一眼可见，不必猜。 */
-    wcscpy(labels[0], L"合计下载 \x00B7 进程");
-    wcscpy(labels[1], L"合计上传 \x00B7 进程");
-    wcscpy(labels[2], L"网卡 D / U \x00B7 全流量");
-    if (app->etwOn) wcscpy(labels[3], L"累计 D / U \x00B7 自授权");
-    else            wcscpy(labels[3], L"累计 D / U \x00B7 本次运行");
-
-    sumD = sumU = 0.0;
-    totD = totU = 0.0;
     for (i = 0; i < app->etw.n; ++i) {
         sumD += app->etw.rows[i].rateDown;
         sumU += app->etw.rows[i].rateUp;
         totD += app->etw.rows[i].down;
         totU += app->etw.rows[i].up;
     }
-    if (app->etwOn && app->etw.n > 0) {
-        Pb_FormatSpeedFull(sumD, values[0], 96);
-        Pb_FormatSpeedFull(sumU, values[1], 96);
-    } else {
-        /* 没开进程统计就明说没有，不拿网卡数顶上冒充分项 */
-        wcscpy(values[0], L"—");
-        wcscpy(values[1], L"—");
+    switch (idx) {
+    case 0:  Pb_FormatSpeedBar(app->net.down, buf, cch); break;
+    case 1:  Pb_FormatSpeedBar(app->net.up,   buf, cch); break;
+    case 2:
+        if (app->etwOn && app->etw.n > 0) {
+            Pb_FormatSpeedBar(sumD, a, 40);
+            Pb_FormatSpeedBar(sumU, b, 40);
+            swprintf(buf, cch, L"%s / %s", a, b);
+        } else {
+            /* 没开进程统计就明说没有，不拿网卡数顶上冒充分项 */
+            wcscpy(buf, L"—");
+        }
+        break;
+    default:
+        if (app->etwOn && app->etw.n > 0) {
+            Pb_FmtBytesC(totD, a, 40);
+            Pb_FmtBytesC(totU, b, 40);
+        } else {
+            Pb_FmtBytesC(app->net.totalDown, a, 40);
+            Pb_FmtBytesC(app->net.totalUp, b, 40);
+        }
+        swprintf(buf, cch, L"%s / %s", a, b);
+        break;
     }
-    Pb_FormatSpeedBar(app->net.down, a, 40);
-    Pb_FormatSpeedBar(app->net.up, b, 40);
-    swprintf(values[2], 96, L"%s / %s", a, b);
-    if (app->etwOn && app->etw.n > 0) {
-        Pb_FmtBytesC(totD, a, 40);
-        Pb_FmtBytesC(totU, b, 40);
-    } else {
-        Pb_FmtBytesC(app->net.totalDown, a, 40);
-        Pb_FmtBytesC(app->net.totalUp, b, 40);
-    }
-    swprintf(values[3], 96, L"%s / %s", a, b);
+}
+
+static void Pb_PaintNetCards(PbApp *app, PbPane *pane, HDC hdc)
+{
+    WCHAR labels[4][32], values[4][96];
+    const WCHAR *lp[4], *vp[4];
+    COLORREF colors[4];
+    int bars[4] = { 0, 1, 2, 3 };
+    int i;
+
+    /* 四格口径固定，不随开关变文案——文案一变比数字对不上更让人怀疑数据。
+       1/2 = 网卡实时下载 / 上传，与任务栏同一取数函数（Pb_NetCardValue 0/1），
+             同源同格式，字符级必然一致；不再拿进程合计冒充总量。
+       3   = 进程归因 D / U（下表逐行相加，仅 TCP 不含回环 UDP）
+       4   = 累计（进程统计开启时取行累计之和，否则取网卡累计） */
+    wcscpy(labels[0], L"网卡下载 \x00B7 实时");
+    wcscpy(labels[1], L"网卡上传 \x00B7 实时");
+    wcscpy(labels[2], L"进程归因 D / U");
+    if (app->etwOn) wcscpy(labels[3], L"累计 D / U \x00B7 自授权");
+    else            wcscpy(labels[3], L"累计 D / U \x00B7 本次运行");
+
+    for (i = 0; i < 4; ++i) Pb_NetCardValue(app, i, values[i], 96);
 
     for (i = 0; i < 4; ++i) {
         lp[i] = labels[i];

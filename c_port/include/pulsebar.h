@@ -370,6 +370,9 @@ int      Pb_WcsContainsI(const WCHAR *hay, const WCHAR *needle);
 /* format_speed(:452) 与 speed_short(:463) 双实现，状态栏用 Bar 版 */
 void     Pb_FormatSpeedFull(double bps, WCHAR *out, int cch);
 void     Pb_FormatSpeedBar(double bps, WCHAR *out, int cch);
+/* 网络数值唯一取数入口：0=网卡下载 1=网卡上传 2=进程归因 3=累计。
+   任务栏与网络详情四格共用，保证同一屏两处总量逐字符一致。 */
+void     Pb_NetCardValue(const PbApp *app, int idx, WCHAR *buf, int cch);
 void     Pb_IntervalLabel(double seconds, WCHAR *out, int cch);   /* 菜单与 tip 同源 */
 
 /* 主程序生命周期日志 → %LOCALAPPDATA%\NetSpeedLite\app_run.log（每次启动覆盖）。

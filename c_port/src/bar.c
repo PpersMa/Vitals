@@ -182,8 +182,10 @@ void Pb_BarPaint(HWND hwnd, PbApp *app)
         WCHAR sDown[32], sUp[32];
         BOOL has = (app->net.tick && app->net.lastError == 0);
         if (has) {
-            Pb_FormatSpeedBar(app->net.down, sDown, 32);
-            Pb_FormatSpeedBar(app->net.up, sUp, 32);
+            /* 与网络详情卡片共用 Pb_NetCardValue：两处显示必然逐字符相同。
+               2026-12-09 之前两处各取各的（网卡 vs 进程求和），同一屏两个总量。 */
+            Pb_NetCardValue(app, 0, sDown, 32);
+            Pb_NetCardValue(app, 1, sUp, 32);
         } else {
             wcscpy(sDown, L"-");
             wcscpy(sUp, L"-");

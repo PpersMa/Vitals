@@ -525,6 +525,40 @@ static int Pb_VerifyOnlyPid(PbApp *app, PbPane *pane)
     return ok;
 }
 
+/* 卡片 0/1 必须与任务栏同文本（2026-12-09 用户报「任务栏 860、卡片 407」）。
+   任务栏 bar.c 现在调 Pb_NetCardValue(app,0/1)，与卡片同一函数；这里再设一组
+   与进程合计刻意不同的网卡值，断言：
+     ① 卡 0/1 == Pb_FormatSpeedBar(net.down/up)          —— 卡取的是网卡值
+     ② 卡 0/1 == 任务栏取法（同函数再取一次）             —— 两处确实同源
+     ③ 卡 0 != 进程合计                                  —— 不许再退回旧 bug 形态
+   比完还原 net 字段。 */
+static int Pb_VerifyCardSync(PbApp *app)
+{
+    WCHAR c0[64], c1[64], bar0[32], bar1[32], s0[32], s1[32], proc[32];
+    double od = app->net.down, ou = app->net.up, sumD = 0.0;
+    int i, ok;
+
+    app->net.down = 3145728.0;             /* 3.00M/s，与几 KB 的进程合计明显不同 */
+    app->net.up   = 1024.0;
+    Pb_NetCardValue(app, 0, c0, 64);
+    Pb_NetCardValue(app, 1, c1, 64);
+    Pb_FormatSpeedBar(app->net.down, bar0, 32);
+    Pb_FormatSpeedBar(app->net.up,   bar1, 32);
+    Pb_NetCardValue(app, 0, s0, 32);        /* 任务栏那条路 */
+    Pb_NetCardValue(app, 1, s1, 32);
+
+    for (i = 0; i < app->etw.n; ++i) sumD += app->etw.rows[i].rateDown;
+    Pb_FormatSpeedBar(sumD, proc, 32);
+
+    ok = !wcscmp(c0, bar0) && !wcscmp(c1, bar1) &&
+         !wcscmp(s0, c0)   && !wcscmp(s1, c1) &&
+         wcscmp(c0, proc) != 0;
+
+    app->net.down = od;
+    app->net.up   = ou;
+    return ok;
+}
+
 static int Pb_CountCopyLines(const WCHAR *s)
 {
     int n = 0;
@@ -576,7 +610,7 @@ int Pb_UiSelftest(HINSTANCE hInst)
     WCHAR copyHead[8] = { 0 };
     WCHAR clip[256] = { 0 };
     int copyLines = 0, copyKey = 0, sel1 = 0, esc0 = 0;
-    int sortNet = 0, filtNet = 0, sortMach = 0, filtMach = 0, onlyPid = 0;
+    int sortNet = 0, filtNet = 0, sortMach = 0, filtMach = 0, onlyPid = 0, cardSync = 0;
     int colsNet = 0, colsMach = 0, spanNet = 0, spanMach = 0;
     int scrollPage = 0, scrollWheel = 0, scrollMax = 0;
     int visNet, visMach, barW = 0, barH = 0, barLogW = 0, barLogH = 0;
@@ -668,6 +702,7 @@ int Pb_UiSelftest(HINSTANCE hInst)
     sortNet  = Pb_VerifySortCommands(&app, netP, kExpectNet);
     filtNet  = Pb_VerifyFilterCommands(&app, netP);
     onlyPid  = Pb_VerifyOnlyPid(&app, netP);
+    cardSync = Pb_VerifyCardSync(&app);
     sortMach = Pb_VerifySortCommands(&app, machP, kExpectMach);
     app.etwOn = 0;
     Pb_EtwFree(&app.etw);
@@ -768,7 +803,7 @@ int Pb_UiSelftest(HINSTANCE hInst)
            colsNet == 10 && colsMach == 9 && spanNet == PB_TABLE_W && spanMach == PB_TABLE_W &&
            app.gradientOk >= 1 && app.gradientFail == 0 &&
            sortNet == 7 && filtNet == 3 && sortMach == 7 && filtMach == 0 &&
-           onlyPid == 1 &&
+           onlyPid == 1 && cardSync == 1 &&
            scrollPage == Pb_TableVisRows(PB_KIND_NET) && scrollWheel == 3 &&
            scrollPage <= scrollMax && sel1 && esc0 &&
            copyKey == 1 &&
@@ -782,9 +817,9 @@ int Pb_UiSelftest(HINSTANCE hInst)
            (long)(app.drawItemCount - drawBefore), bcNet.total, bcMach.total,
            colsNet, colsMach, spanNet, spanMach,
            (long)app.gradientOk, (long)app.gradientFail, app.dpi, visNet, visMach);
-    printf("sort=%d/%d filter=%d/%d sort_mach=%d/%d filter_mach=%d only_pid=%d\n",
+    printf("sort=%d/%d filter=%d/%d sort_mach=%d/%d filter_mach=%d only_pid=%d card_sync=%d\n",
            sortNet, netP->nSort, filtNet, netP->nFilter, sortMach, machP->nSort, filtMach,
-           onlyPid);
+           onlyPid, cardSync);
     printf("scroll pagedown=%d wheel=%d max=%d ok=%d/%d\n",
            scrollPage, scrollWheel, scrollMax,
            scrollPage == visNet ? 1 : 0, scrollWheel == 3 ? 1 : 0);
@@ -813,9 +848,9 @@ int Pb_UiSelftest(HINSTANCE hInst)
                 (long)(app.drawItemCount - drawBefore), bcNet.total, bcMach.total,
                 colsNet, colsMach, spanNet, spanMach,
                 (long)app.gradientOk, (long)app.gradientFail, app.dpi, visNet, visMach);
-        fprintf(f, "sort=%d/%d filter=%d/%d sort_mach=%d/%d filter_mach=%d only_pid=%d\n",
+        fprintf(f, "sort=%d/%d filter=%d/%d sort_mach=%d/%d filter_mach=%d only_pid=%d card_sync=%d\n",
                 sortNet, netP->nSort, filtNet, netP->nFilter, sortMach, machP->nSort, filtMach,
-                onlyPid);
+                onlyPid, cardSync);
         fprintf(f, "scroll pagedown=%d wheel=%d max=%d\n", scrollPage, scrollWheel, scrollMax);
         fprintf(f, "sel=%d esc=%d copy_key=%d copy_lines=%d head_ok=%d\n",
                 sel1, esc0, copyKey, copyLines,
