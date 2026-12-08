@@ -476,6 +476,7 @@ void  Pb_ShellOpenFirewall(void);
 /* P6：机器温度采集器（复用 py 版已打包 VitalsMachine.exe，普通权限即可出温度）。
    开关状态持久化在 machine_enable.flag，不进 config.json；退出写 machine_stop.flag。 */
 void  Pb_MachineAutoStart(void);
+void  Pb_MachineWatch(void);    /* UI tick 里调：采集器崩了自动拉起 */
 void  Pb_MachineShutdown(void);
 
 /* fwrule.c：按程序路径枚举 Windows 防火墙规则（INetFwPolicy2，只读） */

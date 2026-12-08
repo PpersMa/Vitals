@@ -4,7 +4,7 @@ Windows 任务栏实时监控条：左边网速，右边机器状态。纯 Win32
 
 ## 🚀 下载
 
-到 [Releases](https://github.com/PpersMa/Vitals/releases) 下载 `Vitals-v0.1-win64.zip`，解压任意目录，双击 `Vitals.exe` 即可。首次启动会弹一次 UAC（为了读取其他进程的名字与路径）。
+到 [Releases](https://github.com/PpersMa/Vitals/releases) 下载 `Vitals-v*-win64.zip`，解压任意目录，双击 `Vitals.exe` 即可。首次启动会弹一次 UAC（为了读取其他进程的名字与路径）。
 
 需要 Windows 10 1903+ / Windows 11 x64。
 

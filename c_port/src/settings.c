@@ -6,19 +6,23 @@
 #include "vitals.h"
 #include <windowsx.h>   /* GET_X_LPARAM */
 #include <shlobj.h>
+#include <tlhelp32.h>
 
 #define SET_RUNKEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
 #define SET_RUNVAL L"Vitals"
 
 /* ---------- P6：机器温度采集 ----------
    采集器 = py 版已打包的 VitalsMachine.exe（LibreHardwareMonitor 后端），
-   与 C 版共读 %LOCALAPPDATA%\Vitals\machine_stats.json 和 machine_stop.flag。
+   它内部把路径写死在 %LOCALAPPDATA%\NetSpeedLite\（见 Pb_MachineDir），
+   与本程序交换 machine_stats.json 与 machine_stop.flag 两个文件。
    2026-12-08 20:50 实测：admin=false 也能拿到 cpu_temp/gpu_temp=42.0，
    所以用 open 不用 runas —— 不弹 UAC；功率/显存要 MSR/Ring0，保持 '-'。
    开关状态用 flag 文件持久化（不进 config.json，避免动 cfg schema）。 */
 #define SET_MACH_ENABLE L"machine_enable.flag"
 #define SET_MACH_STOP   L"machine_stop.flag"
 #define SET_MACH_EXE    L"VitalsMachine.exe"
+
+static WCHAR g_setMsg[160];   /* 设置页底部提示；watchdog 也往这里写 */
 
 static BOOL MachineExePath(WCHAR *out, DWORD cch)
 {
@@ -38,6 +42,26 @@ static BOOL MachineExePath(WCHAR *out, DWORD cch)
 static BOOL Pb_MachineOn(void)
 {
     return Pb_FlagExists(SET_MACH_ENABLE);
+}
+
+/* 采集器进程是否真的活着。只看文件名，不看路径——用户从别处启动一份也能写帧。
+   加这条是因为「帧新鲜」不等于「采集器在跑」：采集器刚被杀的 5 秒内，
+   残留帧仍落在 staleness 阈值内，光看文件会误判"已在运行"而永不拉起。 */
+static BOOL MachineProcAlive(void)
+{
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    PROCESSENTRY32W pe;
+    BOOL found = FALSE;
+
+    if (snap == INVALID_HANDLE_VALUE) return TRUE;   /* 快照都拿不到就别乱拉 */
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if (_wcsicmp(pe.szExeFile, SET_MACH_EXE) == 0) { found = TRUE; break; }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    return found;
 }
 
 /* 0=已拉起 1=exe 缺失 2=ShellExecute 失败 */
@@ -60,9 +84,10 @@ void Pb_MachineAutoStart(void)
     WCHAR dir[MAX_PATH], path[MAX_PATH];
     PbSensors s;
     if (!Pb_MachineOn()) return;
-    /* 已有活实例（状态帧新鲜且 enabled）就不重复拉起，避免两个采集器同时写文件 */
+    /* 已有活实例（进程在 + 状态帧新鲜且 enabled）就不重复拉起，
+       避免两个采集器同时写文件。两个条件都要：只看文件会被残留帧骗过去。 */
     Pb_MachineDir(dir, MAX_PATH);
-    if (dir[0]) {
+    if (dir[0] && MachineProcAlive()) {
         swprintf(path, MAX_PATH, L"%s%s", dir, L"machine_stats.json");
         if (Pb_SensorReadFile(path, &s) == 0 && s.enabled) {
             Pb_Trace(L"machine: already running, skip launch");
@@ -81,11 +106,51 @@ void Pb_MachineShutdown(void)
     Pb_Trace(L"machine: shutdown -> stop flag");
 }
 
+/* 采集器自愈：它是独立进程（LibreHardwareMonitor 读 MSR 偶尔会崩），
+   而 Pb_MachineAutoStart 只在启动时看一眼——启动那一刻残留帧可能还在 5 秒
+   宽容窗口里，于是判"已在运行"直接跳过，从此再没有人管，温度永远 '-'
+   （v0.1.1 实测撞到过：手动杀掉采集器，重启主程序，它照样说 already running）。
+   这里在 UI tick 里盯着：开关开着、但超过 15 秒没见过新鲜帧，就重新拉起。
+   15 秒是"每秒写一帧"契约的 15 倍容差，系统卡顿不至于误判；10 秒退避防抖，
+   连续 3 次拉不起来就关掉开关并在设置页报明，不空转。 */
+void Pb_MachineWatch(void)
+{
+    static ULONGLONG lastTry, lastFresh;
+    static int fails;
+    WCHAR dir[MAX_PATH], path[MAX_PATH];
+    PbSensors s;
+    ULONGLONG now = GetTickCount64();
+
+    if (!Pb_MachineOn()) { fails = 0; lastFresh = 0; return; }
+    Pb_MachineDir(dir, MAX_PATH);
+    if (!dir[0]) return;
+    swprintf(path, MAX_PATH, L"%s%s", dir, L"machine_stats.json");
+
+    if (Pb_SensorReadFile(path, &s) == 0 && s.enabled) {
+        lastFresh = now;
+        fails = 0;
+        return;
+    }
+    if (!lastFresh) { lastFresh = now; return; }   /* 首帧基线，给启动留一轮 */
+    if (now - lastFresh < 15000) return;
+
+    if (lastTry && now - lastTry < 10000) return;
+    lastTry = now;
+
+    if (MachineLaunch() == 0) {
+        Pb_Trace(L"machine: watchdog relaunch, stale=%lus",
+                 (unsigned long)((now - lastFresh) / 1000));
+        lastFresh = now;                            /* 重新计时，别立刻再拉一次 */
+    } else if (++fails >= 3) {
+        Pb_FlagClear(SET_MACH_ENABLE);
+        wcscpy(g_setMsg, L"温度采集器反复启动失败，已关闭采集（可在设置里重试）");
+        Pb_Trace(L"machine: watchdog give up fails=%d", fails);
+        fails = 0;
+    }
+}
+
 static const int     kScales[PB_FONT_SCALE_N]     = { 100, 115, 130, 150 };
 static const WCHAR  *kScaleNames[PB_FONT_SCALE_N] = { L"标准", L"中", L"大", L"特大" };
-
-/* 动作结果回显：绘制与点击必须读写同一块，否则点了看不到任何反馈 */
-static WCHAR g_setMsg[160];
 
 const WCHAR *Pb_FontScaleLabel(int pct)
 {

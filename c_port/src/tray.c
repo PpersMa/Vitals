@@ -117,6 +117,7 @@ void Pb_TickRefresh(PbApp *app)
 
     Pb_NetSample(&app->net);
     app->sensorsValid = (Pb_SensorSample(&app->sensors) == 0);
+    Pb_MachineWatch();              /* 采集器崩了在这里自愈 */
     Pb_TimeNow(app->netUpdated, 16);
 
     /* 卡片曲线：每个刷新周期一个点，单位与卡片一致（网速 B/s、负载 %、内存 %）。
