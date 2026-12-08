@@ -496,6 +496,35 @@ static int Pb_VerifyFilterCommands(PbApp *app, PbPane *pane)
     return pass;
 }
 
+/* 「只看此进程」自检：筛完只能剩该 PID 的行，且必须能恢复全量。
+   加这条是因为 procexp 的定位实测无效后，这个功能成了唯一的"定位"手段，
+   不能只写不验。 */
+static int Pb_VerifyOnlyPid(PbApp *app, PbPane *pane)
+{
+    int i, ok = 0, total;
+    DWORD pid;
+    Pb_PaneClearSel(pane);
+    pane->filterMode = 0;
+    pane->pidFilter = 0;
+    Pb_TableBuildView(app, pane);
+    total = pane->viewN;
+    if (total >= 3) {
+        pid = app->conns.rows[pane->view[2]].pid;
+        pane->pidFilter = pid;
+        Pb_TableBuildView(app, pane);
+        if (pane->viewN > 0 && pane->viewN <= total) {
+            ok = 1;
+            for (i = 0; i < pane->viewN; ++i) {
+                if (app->conns.rows[pane->view[i]].pid != pid) { ok = 0; break; }
+            }
+        }
+        pane->pidFilter = 0;
+        Pb_TableBuildView(app, pane);
+        if (pane->viewN != total) ok = 0;      /* 恢复不了也算失败 */
+    }
+    return ok;
+}
+
 static int Pb_CountCopyLines(const WCHAR *s)
 {
     int n = 0;
@@ -547,7 +576,7 @@ int Pb_UiSelftest(HINSTANCE hInst)
     WCHAR copyHead[8] = { 0 };
     WCHAR clip[256] = { 0 };
     int copyLines = 0, copyKey = 0, sel1 = 0, esc0 = 0;
-    int sortNet = 0, filtNet = 0, sortMach = 0, filtMach = 0;
+    int sortNet = 0, filtNet = 0, sortMach = 0, filtMach = 0, onlyPid = 0;
     int colsNet = 0, colsMach = 0, spanNet = 0, spanMach = 0;
     int scrollPage = 0, scrollWheel = 0, scrollMax = 0;
     int visNet, visMach, barW = 0, barH = 0, barLogW = 0, barLogH = 0;
@@ -638,6 +667,7 @@ int Pb_UiSelftest(HINSTANCE hInst)
     app.etwOn = 1;
     sortNet  = Pb_VerifySortCommands(&app, netP, kExpectNet);
     filtNet  = Pb_VerifyFilterCommands(&app, netP);
+    onlyPid  = Pb_VerifyOnlyPid(&app, netP);
     sortMach = Pb_VerifySortCommands(&app, machP, kExpectMach);
     app.etwOn = 0;
     Pb_EtwFree(&app.etw);
@@ -738,6 +768,7 @@ int Pb_UiSelftest(HINSTANCE hInst)
            colsNet == 10 && colsMach == 9 && spanNet == PB_TABLE_W && spanMach == PB_TABLE_W &&
            app.gradientOk >= 1 && app.gradientFail == 0 &&
            sortNet == 7 && filtNet == 3 && sortMach == 7 && filtMach == 0 &&
+           onlyPid == 1 &&
            scrollPage == Pb_TableVisRows(PB_KIND_NET) && scrollWheel == 3 &&
            scrollPage <= scrollMax && sel1 && esc0 &&
            copyKey == 1 &&
@@ -751,8 +782,9 @@ int Pb_UiSelftest(HINSTANCE hInst)
            (long)(app.drawItemCount - drawBefore), bcNet.total, bcMach.total,
            colsNet, colsMach, spanNet, spanMach,
            (long)app.gradientOk, (long)app.gradientFail, app.dpi, visNet, visMach);
-    printf("sort=%d/%d filter=%d/%d sort_mach=%d/%d filter_mach=%d\n",
-           sortNet, netP->nSort, filtNet, netP->nFilter, sortMach, machP->nSort, filtMach);
+    printf("sort=%d/%d filter=%d/%d sort_mach=%d/%d filter_mach=%d only_pid=%d\n",
+           sortNet, netP->nSort, filtNet, netP->nFilter, sortMach, machP->nSort, filtMach,
+           onlyPid);
     printf("scroll pagedown=%d wheel=%d max=%d ok=%d/%d\n",
            scrollPage, scrollWheel, scrollMax,
            scrollPage == visNet ? 1 : 0, scrollWheel == 3 ? 1 : 0);
@@ -781,8 +813,9 @@ int Pb_UiSelftest(HINSTANCE hInst)
                 (long)(app.drawItemCount - drawBefore), bcNet.total, bcMach.total,
                 colsNet, colsMach, spanNet, spanMach,
                 (long)app.gradientOk, (long)app.gradientFail, app.dpi, visNet, visMach);
-        fprintf(f, "sort=%d/%d filter=%d/%d sort_mach=%d/%d filter_mach=%d\n",
-                sortNet, netP->nSort, filtNet, netP->nFilter, sortMach, machP->nSort, filtMach);
+        fprintf(f, "sort=%d/%d filter=%d/%d sort_mach=%d/%d filter_mach=%d only_pid=%d\n",
+                sortNet, netP->nSort, filtNet, netP->nFilter, sortMach, machP->nSort, filtMach,
+                onlyPid);
         fprintf(f, "scroll pagedown=%d wheel=%d max=%d\n", scrollPage, scrollWheel, scrollMax);
         fprintf(f, "sel=%d esc=%d copy_key=%d copy_lines=%d head_ok=%d\n",
                 sel1, esc0, copyKey, copyLines,

@@ -357,6 +357,7 @@ int Pb_TableBuildView(PbApp *app, PbPane *pane)
             if (!r) continue;
             if (pane->filterMode == 1 && (!r->alive || !Pb_NameKnown(r->name))) continue;
             if (pane->filterMode == 2 && Pb_NameKnown(r->name)) continue;
+            if (pane->pidFilter && r->pid != pane->pidFilter) continue;
         }
         pane->view[n++] = i;
     }
@@ -366,7 +367,12 @@ int Pb_TableBuildView(PbApp *app, PbPane *pane)
         qsort(pane->view, (size_t)n, sizeof(int), Pb_ViewCmp);
     }
     pane->sampling = (pane->kind == PB_KIND_MACH && src == 0);
-    swprintf(pane->statusLeft, 160, L"共 %d 行 \x00B7 筛选后 %d 行", src, n);
+    /* 「只看此进程」时把状态写在状态栏，否则用户筛完过一会儿就忘了自己筛过 */
+    if (pane->pidFilter)
+        swprintf(pane->statusLeft, 160, L"只看 PID %lu \x00B7 %d 行 \x00B7 右键可恢复",
+                 (unsigned long)pane->pidFilter, n);
+    else
+        swprintf(pane->statusLeft, 160, L"共 %d 行 \x00B7 筛选后 %d 行", src, n);
     Pb_TableClampScroll(app, pane);
     return n;
 }

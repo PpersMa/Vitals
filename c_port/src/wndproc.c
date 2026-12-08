@@ -207,6 +207,7 @@ static void Pb_OnFilter(PbApp *app, PbPane *pane, int i)
 #define PB_ROW_MENU_OPEN    1001
 #define PB_ROW_MENU_TASKMGR 1002
 #define PB_ROW_MENU_FW      1003
+#define PB_ROW_MENU_ONLYPID 1004
 
 static BOOL Pb_ProcImagePath(DWORD pid, WCHAR *out, DWORD cch)
 {
@@ -297,6 +298,18 @@ void Pb_RowMenuShow(PbApp *app, PbPane *pane, int viewRow, POINT pt)
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuW(menu, MF_STRING | (path[0] ? 0U : MF_GRAYED),
                 PB_ROW_MENU_OPEN, L"打开文件所在位置");
+    /* 「只看此进程」优先于跳外部工具：列表过滤在我们自己手里，一定生效。
+       procexp 的 /s: 与 Filter 框实测都不接受程序化输入（2026-12-08 四次实验），
+       所以真正的「定位」得由本程序自己完成。 */
+    if (pane->kind == PB_KIND_NET) {
+        if (pane->pidFilter == pid) {
+            AppendMenuW(menu, MF_STRING, PB_ROW_MENU_ONLYPID, L"恢复显示全部进程");
+        } else {
+            WCHAR only[64];
+            swprintf(only, 64, L"只看此进程 \x00B7 PID %lu", (unsigned long)pid);
+            AppendMenuW(menu, MF_STRING, PB_ROW_MENU_ONLYPID, only);
+        }
+    }
     AppendMenuW(menu, MF_STRING, PB_ROW_MENU_TASKMGR, L"定位进程\x2026（Process Explorer / 任务管理器）");
     /* wf.msc 是整机规则表，没法定位到某一条；这项只是带着 pid 跳过去，
        文案里写清"需管理员权限"，不让用户以为能一步跳到该进程的规则行。 */
@@ -327,6 +340,23 @@ void Pb_RowMenuShow(PbApp *app, PbPane *pane, int viewRow, POINT pt)
             Pb_Trace(L"row menu open: pid=%lu hr=0x%08lX", (unsigned long)pid,
                      (unsigned long)hr);
         }
+    } else if (cmd == PB_ROW_MENU_ONLYPID) {
+        /* 这是唯一 100% 生效的「定位」：过滤发生在自己的视图里，不依赖任何外部程序 */
+        if (pane->pidFilter == pid) {
+            pane->pidFilter = 0;
+            wcscpy(app->copyMsg, L"已恢复显示全部进程");
+        } else {
+            pane->pidFilter = pid;
+            swprintf(app->copyMsg, 64, L"只看 PID %lu \x00B7 右键可恢复全部",
+                     (unsigned long)pid);
+        }
+        app->copyMsgTick = GetTickCount64();
+        pane->scroll = 0;
+        Pb_PaneClearSel(pane);
+        Pb_TableBuildView(app, pane);
+        InvalidateRect(pane->hwnd, NULL, FALSE);
+        Pb_Trace(L"row menu only-pid: pid=%lu on=%d view=%d",
+                 (unsigned long)pid, pane->pidFilter ? 1 : 0, pane->viewN);
     } else if (cmd == PB_ROW_MENU_TASKMGR) {
         /* 任务管理器定位：先认清能力边界（2026-12-08 实测这台 Win10 19045）：
            - taskmgr 没有任何命令行 PID 参数（微软从未提供）；

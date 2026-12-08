@@ -166,6 +166,7 @@ typedef struct PbPane {
     int       selCount;
     int       scroll, hoverRow;
     int       sortKey, sortDesc, filterMode;  /* filterMode 0=全部 1=活跃(有名字且活着) 2=未识别(名字没解析出来) */
+    DWORD     pidFilter;     /* 0=不筛；非 0 只看该 PID（右键「只看此进程」），比跳外部工具可靠 */
     WCHAR     search[128];
     WCHAR     statusLeft[160];
     BOOL      sampling, visible;
