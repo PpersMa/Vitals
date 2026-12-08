@@ -505,7 +505,7 @@ static int Pb_VerifyFilterCommands(PbApp *app, PbPane *pane)
 }
 
 /* 「只看此进程」自检：筛完只能剩该 PID 的行，且必须能恢复全量。
-   加这条是因为 procexp 的定位实测无效后，这个功能成了唯一的"定位"手段，
+   加这条是因为「跳外部工具高亮」已确认做不到，这个功能成了唯一的"定位"手段，
    不能只写不验。 */
 static int Pb_VerifyOnlyPid(PbApp *app, PbPane *pane)
 {

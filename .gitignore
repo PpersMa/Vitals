@@ -11,3 +11,5 @@ _archive/
 正式版_*/
 _probe/
 *.res
+selftest_*.txt
+PulseBar-v*.zip

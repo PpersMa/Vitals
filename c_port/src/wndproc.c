@@ -261,8 +261,8 @@ static BOOL Pb_ProcNameSnap(DWORD pid, WCHAR *out, DWORD cch)
 }
 
 /* ---------- 方案 A：右键就是操作入口，不依赖外部工具 ----------
-   2026-12-09 定案：Win10 没有可靠的「外部工具定位」路径——taskmgr 无 PID 参数
-   也没有搜索框，procexp 的 /s: 与 Filter 框实测都不接受程序化输入。
+   2026-12-09 定案：外部工具定位这条路走不通——taskmgr 没有 PID 参数也没有搜索框，
+   Process Explorer 的 /s: 与 Filter 框实测都不接受程序化输入，随包工具已删除。
    但用户真实诉求只有两件：「方便直接关」「查资料」，两件都不需要跳转。
    所以把动作放在自己的菜单里：结束进程 / 搜索 / VirusTotal / 文件属性 / 复制。
    全部本地 API，不依赖任何第三方程序行为，失败也一定看得见。 */
@@ -503,9 +503,9 @@ void Pb_RowMenuShow(PbApp *app, PbPane *pane, int viewRow, POINT pt)
     AppendMenuW(menu, MF_STRING | (path[0] ? 0U : MF_GRAYED),
                 PB_ROW_MENU_PROPS, L"文件属性（签名 / 版本）");
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
-    /* 「只看此进程」优先于跳外部工具：列表过滤在我们自己手里，一定生效。
-       procexp 的 /s: 与 Filter 框实测都不接受程序化输入（2026-12-08 四次实验），
-       所以真正的「定位」得由本程序自己完成。 */
+    /* 「只看此进程」就是菜单里的定位手段：过滤在我们自己手里，一定生效。
+       外部工具（任务管理器 / Process Explorer）都做不到程序化选中某行，2026-12-08
+       四次实验已确认，所以别再往那条路上加代码。 */
     if (pane->kind == PB_KIND_NET) {
         if (pane->pidFilter == pid) {
             AppendMenuW(menu, MF_STRING, PB_ROW_MENU_ONLYPID, L"恢复显示全部进程");
@@ -515,7 +515,7 @@ void Pb_RowMenuShow(PbApp *app, PbPane *pane, int viewRow, POINT pt)
             AppendMenuW(menu, MF_STRING, PB_ROW_MENU_ONLYPID, only);
         }
     }
-    AppendMenuW(menu, MF_STRING, PB_ROW_MENU_TASKMGR, L"定位进程\x2026（Process Explorer / 任务管理器）");
+    AppendMenuW(menu, MF_STRING, PB_ROW_MENU_TASKMGR, L"在任务管理器中查找\x2026（复制 PID）");
     /* wf.msc 是整机规则表，没法定位到某一条；这项只是带着 pid 跳过去，
        文案里写清"需管理员权限"，不让用户以为能一步跳到该进程的规则行。 */
     AppendMenuW(menu, MF_STRING, PB_ROW_MENU_FW, L"该进程防火墙规则\x2026");
@@ -625,84 +625,28 @@ void Pb_RowMenuShow(PbApp *app, PbPane *pane, int viewRow, POINT pt)
         Pb_Trace(L"row menu only-pid: pid=%lu on=%d view=%d",
                  (unsigned long)pid, pane->pidFilter ? 1 : 0, pane->viewN);
     } else if (cmd == PB_ROW_MENU_TASKMGR) {
-        /* 任务管理器定位：先认清能力边界（2026-12-08 实测这台 Win10 19045）：
-           - taskmgr 没有任何命令行 PID 参数（微软从未提供）；
-           - Win10 任务管理器也没有搜索框（搜索是 Win11 22H2 才加的）。
-           所以"打开就精确选中该 PID"在 Win10 + 原版 taskmgr 上不存在可行路径。
-           能做的最好两档：
-             1) 装了 Process Explorer（Sysinternals）→ procexp /s:<pid> 真定位；
-             2) 没装 → 把 PID 复制到剪贴板再打开任务管理器，用户 Ctrl+F 或按 PID 排序即到。
-           不做 UI 自动化硬塞：Win10 taskmgr 是提权 + 自绘列表，模拟输入会被 UIPI 挡，
-           且版本一变就坏，属于"看着高级实际不可靠"的路子。 */
+        /* 任务管理器定位（2026-12-09 精简：只留任务管理器，Process Explorer 全删）。
+           能力边界，实测这台 Win10 19045：
+             - taskmgr 没有任何命令行 PID 参数（微软从未提供）；
+             - Win10 任务管理器没有搜索框（搜索是 Win11 22H2 之后才加）。
+           所以"打开即选中该 PID"在 Win10 + 原版任务管理器上不存在可行路径。
+           本版只做两件确定有效的事：PID 进剪贴板 + 打开任务管理器；状态栏如实
+           写清怎么找，不假装能自动高亮。真可靠的"高亮"是上一行「只看此进程」，
+           过滤发生在本程序内部。
+           不附 Process Explorer：/s: 参数实测四次不生效（列表不动、不选中），
+           带着只会让用户以为功能坏了，还省 2.5 MB 与第三方许可。 */
         {
-            WCHAR pe[8][MAX_PATH];
-            int k, hit = 0, npe = 0;
-            /* 优先同目录 tools\ —— 官方包随身带，用户不用另装 */
-            {
-                WCHAR self[MAX_PATH];
-                DWORD n = GetModuleFileNameW(NULL, self, MAX_PATH);
-                if (n > 0 && n < MAX_PATH) {
-                    WCHAR *s = wcsrchr(self, L'\\');
-                    if (s) {
-                        *s = 0;
-                        swprintf(pe[npe++], MAX_PATH, L"%s\\tools\\procexp64.exe", self);
-                        swprintf(pe[npe++], MAX_PATH, L"%s\\procexp64.exe", self);
-                        swprintf(pe[npe++], MAX_PATH, L"%s\\tools\\procexp.exe", self);
-                        swprintf(pe[npe++], MAX_PATH, L"%s\\procexp.exe", self);
-                    }
-                }
-            }
-            wcscpy(pe[npe++], L"C:\\Program Files\\SysinternalsSuite\\procexp64.exe");
-            wcscpy(pe[npe++], L"C:\\Program Files\\SysinternalsSuite\\procexp.exe");
-            wcscpy(pe[npe++], L"C:\\Program Files (x86)\\SysinternalsSuite\\procexp.exe");
-            wcscpy(pe[npe++], L"C:\\Windows\\procexp.exe");
-            for (k = 0; k < npe; ++k) {
-                if (GetFileAttributesW(pe[k]) == INVALID_FILE_ATTRIBUTES) continue;
-                {
-                    /* procexp 的选择参数是 /s:<PID>（不是 /select）。
-                       写成 /select 会弹出 "Usage: Process Explorer ... /s:<PID>"
-                       的用法框——2026-12-08 实测踩过。 */
-                    WCHAR arg[64];
-                    swprintf(arg, 64, L"/s:%lu", (unsigned long)pid);
-                    ShellExecuteW(NULL, L"open", pe[k], arg, NULL, SW_SHOWNORMAL);
-                    /* procexp 只能「选中并滚动到该行」，没有命令行填搜索框的能力。
-                       状态栏把这点说清楚，否则用户会盯着空白的 Filter 框以为没生效。 */
-                    swprintf(app->copyMsg, 64,
-                             L"已定位 PID %lu \x00B7 Process Explorer 会滚动并高亮该行",
-                             (unsigned long)pid);
-                    app->copyMsgTick = GetTickCount64();
-                }
-                hit = 1;
-                break;
-            }
-            if (!hit) {
-                /* 复制 PID。Win10 任务管理器没有搜索框，只能按 PID 列排序人工找；
-                   Win11 22H2 之后有搜索框，可以直接粘。文案不写死版本，两种都说。 */
-                WCHAR num[24];
-                int n = swprintf(num, 24, L"%lu", (unsigned long)pid);
-                HGLOBAL hm = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)(n + 1) * sizeof(WCHAR));
-                BOOL copied = FALSE;
-                if (hm) {
-                    WCHAR *p = (WCHAR *)GlobalLock(hm);
-                    if (p) {
-                        memcpy(p, num, (size_t)(n + 1) * sizeof(WCHAR));
-                        GlobalUnlock(hm);
-                        if (OpenClipboard(pane->hwnd)) {
-                            EmptyClipboard();
-                            copied = SetClipboardData(CF_UNICODETEXT, hm) != NULL;
-                            CloseClipboard();
-                        }
-                        if (!copied) GlobalFree(hm);
-                    } else GlobalFree(hm);
-                }
-                ShellExecuteW(NULL, L"open", L"taskmgr.exe", NULL, NULL, SW_SHOWNORMAL);
-                wcscpy(app->copyMsg, copied
-                       ? L"已复制 PID \x00B7 按 PID 列排序查找；Win11 可直接粘进搜索框"
-                       : L"已打开任务管理器 \x00B7 请按 PID 列排序查找");
-                app->copyMsgTick = GetTickCount64();
-            }
-            Pb_Trace(L"row menu taskmgr: pid=%lu via=%s", (unsigned long)pid,
-                     hit ? L"procexp" : L"taskmgr+clip");
+            WCHAR num[24];
+            BOOL copied;
+            swprintf(num, 24, L"%lu", (unsigned long)pid);
+            copied = Pb_CopyText(pane->hwnd, num);
+            ShellExecuteW(NULL, L"open", L"taskmgr.exe", NULL, NULL, SW_SHOWNORMAL);
+            wcscpy(app->copyMsg, copied
+                   ? L"已复制 PID \x00B7 任务管理器里按 PID 列排序查找；Win11 可直接粘进搜索框"
+                   : L"已打开任务管理器 \x00B7 剪贴板被占用，请按 PID 列排序查找");
+            app->copyMsgTick = GetTickCount64();
+            Pb_Trace(L"row menu taskmgr: pid=%lu copied=%d", (unsigned long)pid,
+                     copied ? 1 : 0);
         }
     } else if (cmd == PB_ROW_MENU_FW) {
         /* 不再只跳 wf.msc 主界面：自己按 ApplicationName 枚举这个 exe 的规则。
