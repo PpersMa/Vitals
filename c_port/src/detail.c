@@ -229,8 +229,8 @@ static const WCHAR *Pb_CardFoot(const WCHAR *label)
        原先是按前缀一律返回"跨重启"，导致"· 本次运行"底下写着跨重启，自相矛盾。 */
     if (!wcsncmp(label, L"累计", 2))
         return wcsstr(label, L"本次运行") ? L"本次进程内累计" : L"跨重启连续累计";
-    if (!wcscmp(label, L"合计下载 \x00B7 进程")) return L"下表逐行相加 \x00B7 不含回环";
-    if (!wcscmp(label, L"合计上传 \x00B7 进程")) return L"下表逐行相加 \x00B7 不含回环";
+    if (!wcscmp(label, L"合计下载 \x00B7 进程")) return L"仅 TCP \x00B7 不含回环 / UDP";
+    if (!wcscmp(label, L"合计上传 \x00B7 进程")) return L"仅 TCP \x00B7 不含回环 / UDP";
     if (!wcscmp(label, L"网卡 D / U \x00B7 全流量")) return L"含 UDP / IPv6 / 系统进程";
     if (!wcscmp(label, L"CPU 温度 / 功率")) return L"封装温度 \x00B7 封装功耗";
     if (!wcscmp(label, L"GPU 温度 / 功率")) return L"显卡温度 \x00B7 板卡功耗";
@@ -243,17 +243,30 @@ static const WCHAR *Pb_CardFoot(const WCHAR *label)
     return L"";
 }
 
-static void Pb_PaintCards(PbApp *app, HDC hdc, int top, const WCHAR *labels[4],
+/* 四格按客户区实际宽度等分，不再用固定 PB_CARD_STEP。
+   固定步长在放大字号/高 DPI 时会把第 3、4 格推出窗口（2026-12-08 实测：
+   窗口 800px、缩放因子 1.36，四格需 1431px，第 3 格只剩 70px 可见）。 */
+static void Pb_PaintCards(PbApp *app, HWND hwnd, HDC hdc, int top, const WCHAR *labels[4],
                           const WCHAR *values[4], COLORREF colors[4], const int bars[4])
 {
-    int i;
+    RECT cr;
+    int i, margin, gap, w;
+
+    if (!GetClientRect(hwnd, &cr)) SetRect(&cr, 0, 0, Pb_S(app, 800), Pb_S(app, 600));
+    margin = Pb_S(app, 20);
+    gap    = Pb_S(app, 16);
+    w      = (cr.right - cr.left - margin * 2 - gap * 3) / 4;
+    /* 再窄也不能小于 150：低于这个宽度标签和数值会叠在一起，
+       宁可让第 4 格被窗口裁掉，也不要糊成一团字。 */
+    if (w < Pb_S(app, 110)) w = Pb_S(app, 110);
+
     for (i = 0; i < 4; ++i) {
-        int x = Pb_S(app, 20) + i * Pb_S(app, PB_CARD_STEP);
-        int w = Pb_S(app, PB_CARD_W);
+        int x = margin + i * (w + gap);
         int h = Pb_S(app, PB_CARD_H);
         int t = Pb_S(app, top);
         RECT rr;
         SIZE sz;
+        int tx;
         HPEN op = (HPEN)SelectObject(hdc, app->pens[2]);
         HBRUSH ob = (HBRUSH)SelectObject(hdc, app->brushes[PB_BR_CARD]);
         RoundRect(hdc, x, t, x + w, t + h, Pb_S(app, 8), Pb_S(app, 8));
@@ -266,8 +279,10 @@ static void Pb_PaintCards(PbApp *app, HDC hdc, int top, const WCHAR *labels[4],
         SelectObject(hdc, app->fonts[PB_F_NUM15]);
         SetTextColor(hdc, colors[i]);
         GetTextExtentPoint32W(hdc, values[i], (int)wcslen(values[i]), &sz);
-        Pb_SelText(hdc, x + w - Pb_S(app, 12) - sz.cx, t + Pb_S(app, 24),
-                   values[i], (int)wcslen(values[i]));
+        tx = x + w - Pb_S(app, 12) - sz.cx;
+        /* 数值比卡片还宽时贴左边画，不许伸到隔壁卡上 */
+        if (tx < x + Pb_S(app, 8)) tx = x + Pb_S(app, 8);
+        Pb_SelText(hdc, tx, t + Pb_S(app, 24), values[i], (int)wcslen(values[i]));
         if (Pb_CardFoot(labels[i])[0])
             Pb_Text(hdc, app, x + Pb_S(app, 12), t + Pb_S(app, 46),
                     Pb_CardFoot(labels[i]), Pb_Color(13), PB_F_TINY);
@@ -330,7 +345,7 @@ static void Pb_PaintNetCards(PbApp *app, PbPane *pane, HDC hdc)
         vp[i] = values[i];
         colors[i] = Pb_Color(4);
     }
-    Pb_PaintCards(app, hdc, PB_CARD_TOP1, lp, vp, colors, bars);
+    Pb_PaintCards(app, pane->hwnd, hdc, PB_CARD_TOP1, lp, vp, colors, bars);
     (void)pane;
 }
 
@@ -379,7 +394,7 @@ static void Pb_PaintMachCards(PbApp *app, PbPane *pane, HDC hdc)
     colors[3] = Pb_Color(4);
 
     for (i = 0; i < 4; ++i) { lp[i] = labels[i]; vp[i] = values[i]; }
-    Pb_PaintCards(app, hdc, PB_CARD_TOP1, lp, vp, colors, bars1);
+    Pb_PaintCards(app, pane->hwnd, hdc, PB_CARD_TOP1, lp, vp, colors, bars1);
 
     /* 第二排：进程表汇总 */
     {
@@ -400,7 +415,7 @@ static void Pb_PaintMachCards(PbApp *app, PbPane *pane, HDC hdc)
         wcscpy(labels[3], L"磁盘写合计");
         if (hasIo) Pb_FormatSpeedFull(sumW, values[3], 96); else wcscpy(values[3], L"-");
         for (i = 0; i < 4; ++i) { lp[i] = labels[i]; vp[i] = values[i]; colors[i] = Pb_Color(4); }
-        Pb_PaintCards(app, hdc, PB_CARD_TOP2, lp, vp, colors, bars2);
+        Pb_PaintCards(app, pane->hwnd, hdc, PB_CARD_TOP2, lp, vp, colors, bars2);
     }
     (void)pane;
 }

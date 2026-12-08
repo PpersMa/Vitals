@@ -368,6 +368,12 @@ void Pb_RowMenuShow(PbApp *app, PbPane *pane, int viewRow, POINT pt)
                     WCHAR arg[64];
                     swprintf(arg, 64, L"/s:%lu", (unsigned long)pid);
                     ShellExecuteW(NULL, L"open", pe[k], arg, NULL, SW_SHOWNORMAL);
+                    /* procexp 只能「选中并滚动到该行」，没有命令行填搜索框的能力。
+                       状态栏把这点说清楚，否则用户会盯着空白的 Filter 框以为没生效。 */
+                    swprintf(app->copyMsg, 64,
+                             L"已定位 PID %lu \x00B7 Process Explorer 会滚动并高亮该行",
+                             (unsigned long)pid);
+                    app->copyMsgTick = GetTickCount64();
                 }
                 hit = 1;
                 break;
