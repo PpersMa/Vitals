@@ -1,5 +1,5 @@
 /* 任务栏状态框：216x36 逻辑像素（按 dpi 缩放），B+ 布局来自 netspeed_lite.py :333/:1201-1256 */
-#include "pulsebar.h"
+#include "vitals.h"
 #include <shellapi.h>
 #include <math.h>
 
@@ -9,6 +9,7 @@
 #define PB_X_POW     146
 #define PB_X_LOAD    178
 #define PB_X_RIGHT   82
+#define PB_X_NUM     18   /* 数字左缘：紧跟 ↓/↑ 字形（x=5，宽约 10） */
 
 /* --dpi-sim=N 的落点：0=关闭（用真实 GetDeviceCaps） */
 static int g_dpiSim = 0;
@@ -58,7 +59,7 @@ HWND Pb_BarCreate(PbApp *app)
 {
     HWND h = CreateWindowExW(
         WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-        PB_CLASS_BAR, L"PulseBar",
+        PB_CLASS_BAR, L"Vitals",
         WS_POPUP | WS_CLIPSIBLINGS,
         0, 0, Pb_SB(app, PB_BAR_W), Pb_SB(app, PB_BAR_H),
         NULL, NULL, app->hInst, app);
@@ -138,12 +139,10 @@ void Pb_BarDetach(PbApp *app)
     app->attached = FALSE;
 }
 
-static void Pb_BarNum(HDC hdc, int xRight, int y, const WCHAR *text, COLORREF color)
+static void Pb_BarNum(HDC hdc, int xLeft, int y, const WCHAR *text, COLORREF color)
 {
-    SIZE sz;
-    GetTextExtentPoint32W(hdc, text, (int)wcslen(text), &sz);
     SetTextColor(hdc, color);
-    TextOutW(hdc, xRight - sz.cx, y, text, (int)wcslen(text));
+    TextOutW(hdc, xLeft, y, text, (int)wcslen(text));
 }
 
 void Pb_BarPaint(HWND hwnd, PbApp *app)
@@ -153,7 +152,7 @@ void Pb_BarPaint(HWND hwnd, PbApp *app)
     RECT r;
     HFONT hOld;
     int i, s;
-    int split, xRight, xLabel, xTemp, xPow, xLoad;
+    int split, xLabel, xTemp, xPow, xLoad;
     const WCHAR *labels[2] = { L"CPU", L"GPU" };
 
     if (!app) { EndPaint(hwnd, &ps); return; }
@@ -167,7 +166,6 @@ void Pb_BarPaint(HWND hwnd, PbApp *app)
     SetBkMode(hdc, TRANSPARENT);
 
     split  = Pb_SB(app, PB_NET_SPLIT);
-    xRight = Pb_SB(app, PB_X_RIGHT);
     xLabel = Pb_SB(app, PB_X_LABEL);
     xTemp  = Pb_SB(app, PB_X_TEMP);
     xPow   = Pb_SB(app, PB_X_POW);
@@ -190,8 +188,11 @@ void Pb_BarPaint(HWND hwnd, PbApp *app)
             wcscpy(sDown, L"-");
             wcscpy(sUp, L"-");
         }
-        Pb_BarNum(hdc, xRight, Pb_SB(app, 1),  sDown, Pb_Color(7));
-        Pb_BarNum(hdc, xRight, Pb_SB(app, 18), sUp,   Pb_Color(8));
+        /* 数字左对齐紧跟箭头（x=18）：原来是右对齐到 82，箭头在 5，
+           中间空出 60px 的鸿沟，两行数字各自长短不一，箭头看着跟数字没关系。
+           v0.1 改成「箭头 + 数字」一个整块，两行左缘对齐，读数顺序就是视线顺序。 */
+        Pb_BarNum(hdc, Pb_SB(app, PB_X_NUM), Pb_SB(app, 1),  sDown, Pb_Color(7));
+        Pb_BarNum(hdc, Pb_SB(app, PB_X_NUM), Pb_SB(app, 18), sUp,   Pb_Color(8));
     }
 
     /* 右半机器：两行，标签/温度/功率/负载四段 */

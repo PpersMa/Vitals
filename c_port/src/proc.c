@@ -4,7 +4,7 @@
    - 跳过 System Idle Process (PID 0)；
    - CPU 用 GetProcessTimes 差值 / GetSystemTimes 差值；
    - IO 用 GetProcessIoCounters 差值，首次采样速率为 0。 */
-#include "pulsebar.h"
+#include "vitals.h"
 #include <psapi.h>
 #include <tlhelp32.h>
 #include <math.h>
@@ -463,7 +463,7 @@ void Pb_WorkerStop(PbApp *app)
            TerminateThread + 标记 workerHung，由 AppCleanup 跳过这些释放（进程退出回收）。 */
         TerminateThread(app->hWorker, 0);
         app->workerHung = TRUE;
-        OutputDebugStringW(L"PulseBar: worker join timeout\n");
+        OutputDebugStringW(L"Vitals: worker join timeout\n");
     }
     CloseHandle(app->hWorker);
     app->hWorker = NULL;

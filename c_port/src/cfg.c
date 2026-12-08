@@ -1,8 +1,8 @@
 /* 配置读取：与 Python 版 config.json 同 schema，缺省值见计划 v1
-   M6：落盘位置改到 %LOCALAPPDATA%\NetSpeedLite\，与三个状态文件同目录。
+   M6：落盘位置改到 %LOCALAPPDATA%\Vitals\，与三个状态文件同目录。
    原先是 exe 同目录，装到 Program Files 后非提权 Pb_CfgSave 必 EACCES，
    表现为"改了设置、重启就没了"且零提示。exe 目录的旧文件仍会被读一次并迁移。 */
-#include "pulsebar.h"
+#include "vitals.h"
 #include <shlobj.h>
 
 static void Pb_CfgPathExe(WCHAR *out, DWORD cch)

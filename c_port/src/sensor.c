@@ -3,7 +3,7 @@
    以前整块依赖文件，文件只有 {"enabled":false} 时 8 格全 '-'。
    现在：负载/内存永远有值，温度/功率拿到才显示。
    selftest 用专用 fixture 路径注入。 */
-#include "pulsebar.h"
+#include "vitals.h"
 #include <math.h>
 #include <pdh.h>
 #include <pdhmsg.h>

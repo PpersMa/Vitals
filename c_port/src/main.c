@@ -1,6 +1,6 @@
-/* PulseBar C 版入口：M1 骨架 / net / proc / ui 四个 selftest
+/* Vitals C 版入口：M1 骨架 / net / proc / ui 四个 selftest
    计数一律 OS 反查或真实消息触发，不用创建时的局部 ++ */
-#include "pulsebar.h"
+#include "vitals.h"
 #include <shellapi.h>
 #include <objbase.h>   /* CoInitializeEx：ShellExecuteW(runas) 依赖 STA */
 
@@ -504,6 +504,22 @@ static int Pb_VerifyFilterCommands(PbApp *app, PbPane *pane)
     return pass;
 }
 
+/* 曲线自检：60 点环形缓冲的三个边界——不超容量、最大值取自窗口内、旧点会被顶出。
+   只验缓冲，不验像素：画线本身在 --shot 的 BMP 里肉眼可查。 */
+static int Pb_VerifySpark(void)
+{
+    PbSpark t;
+    int k, ok = 1;
+    ZeroMemory(&t, sizeof(t));
+    for (k = 1; k <= 80; ++k) Pb_SparkPush(&t, k);
+    if (t.n != PB_SPARK_N) ok = 0;      /* 推了 80 次，只能留 60 个 */
+    if (t.max != 80.0f) ok = 0;
+    for (k = 0; k < PB_SPARK_N; ++k) Pb_SparkPush(&t, 0.0);  /* 把 80 顶出去 */
+    if (t.n != PB_SPARK_N) ok = 0;
+    if (t.max != 0.0f) ok = 0;
+    return ok;
+}
+
 /* 「只看此进程」自检：筛完只能剩该 PID 的行，且必须能恢复全量。
    加这条是因为「跳外部工具高亮」已确认做不到，这个功能成了唯一的"定位"手段，
    不能只写不验。 */
@@ -619,6 +635,7 @@ int Pb_UiSelftest(HINSTANCE hInst)
     WCHAR clip[256] = { 0 };
     int copyLines = 0, copyKey = 0, sel1 = 0, esc0 = 0;
     int sortNet = 0, filtNet = 0, sortMach = 0, filtMach = 0, onlyPid = 0, cardSync = 0;
+    int sparkOk = 0;
     int colsNet = 0, colsMach = 0, spanNet = 0, spanMach = 0;
     int scrollPage = 0, scrollWheel = 0, scrollMax = 0;
     int visNet, visMach, barW = 0, barH = 0, barLogW = 0, barLogH = 0;
@@ -711,6 +728,7 @@ int Pb_UiSelftest(HINSTANCE hInst)
     filtNet  = Pb_VerifyFilterCommands(&app, netP);
     onlyPid  = Pb_VerifyOnlyPid(&app, netP);
     cardSync = Pb_VerifyCardSync(&app);
+    sparkOk  = Pb_VerifySpark();
     sortMach = Pb_VerifySortCommands(&app, machP, kExpectMach);
     app.etwOn = 0;
     Pb_EtwFree(&app.etw);
@@ -825,9 +843,9 @@ int Pb_UiSelftest(HINSTANCE hInst)
            (long)(app.drawItemCount - drawBefore), bcNet.total, bcMach.total,
            colsNet, colsMach, spanNet, spanMach,
            (long)app.gradientOk, (long)app.gradientFail, app.dpi, visNet, visMach);
-    printf("sort=%d/%d filter=%d/%d sort_mach=%d/%d filter_mach=%d only_pid=%d card_sync=%d\n",
+    printf("sort=%d/%d filter=%d/%d sort_mach=%d/%d filter_mach=%d only_pid=%d card_sync=%d spark=%d\n",
            sortNet, netP->nSort, filtNet, netP->nFilter, sortMach, machP->nSort, filtMach,
-           onlyPid, cardSync);
+           onlyPid, cardSync, sparkOk);
     printf("scroll pagedown=%d wheel=%d max=%d ok=%d/%d\n",
            scrollPage, scrollWheel, scrollMax,
            scrollPage == visNet ? 1 : 0, scrollWheel == 3 ? 1 : 0);
@@ -856,9 +874,9 @@ int Pb_UiSelftest(HINSTANCE hInst)
                 (long)(app.drawItemCount - drawBefore), bcNet.total, bcMach.total,
                 colsNet, colsMach, spanNet, spanMach,
                 (long)app.gradientOk, (long)app.gradientFail, app.dpi, visNet, visMach);
-        fprintf(f, "sort=%d/%d filter=%d/%d sort_mach=%d/%d filter_mach=%d only_pid=%d card_sync=%d\n",
+        fprintf(f, "sort=%d/%d filter=%d/%d sort_mach=%d/%d filter_mach=%d only_pid=%d card_sync=%d spark=%d\n",
                 sortNet, netP->nSort, filtNet, netP->nFilter, sortMach, machP->nSort, filtMach,
-                onlyPid, cardSync);
+                onlyPid, cardSync, sparkOk);
         fprintf(f, "scroll pagedown=%d wheel=%d max=%d\n", scrollPage, scrollWheel, scrollMax);
         fprintf(f, "sel=%d esc=%d copy_key=%d copy_lines=%d head_ok=%d\n",
                 sel1, esc0, copyKey, copyLines,
@@ -911,7 +929,7 @@ static int Pb_EtwSelftest(int mode)
         exe[MAX_PATH - 1] = 0;
     }
     slash = wcsrchr(exe, L'\\');
-    if (slash) wcscpy(slash + 1, L"PulseBarEtw.exe");
+    if (slash) wcscpy(slash + 1, L"VitalsEtw.exe");
     hasExe = (GetFileAttributesW(exe) != INVALID_FILE_ATTRIBUTES);
 
     printf("ETW_SKIP entry=%s admin=%d exe=%d reason=%s\n",
@@ -920,7 +938,7 @@ static int Pb_EtwSelftest(int mode)
     if (f) {
         fprintf(f, "ETW_SKIP entry=%s admin=%d exe=%d reason=%s\n",
                 name, (int)IsUserAnAdmin(), hasExe ? 1 : 0, reason);
-        fprintf(f, "note=entries are stubs until PulseBarEtw passes real-machine verification\n");
+        fprintf(f, "note=entries are stubs until VitalsEtw passes real-machine verification\n");
         fclose(f);
     }
     return 77;
@@ -961,8 +979,8 @@ int Pb_Run(HINSTANCE hInst, BOOL selftest)
     (void)selftest;
 
     Pb_TraceReset();
-    Pb_Trace(L"=== PulseBar start pid=%lu path=%ls ===",
-             (unsigned long)GetCurrentProcessId(), L"PulseBar.exe");
+    Pb_Trace(L"=== Vitals start pid=%lu path=%ls ===",
+             (unsigned long)GetCurrentProcessId(), L"Vitals.exe");
 
     /* ShellExecuteW(runas) 走 Shell 的 COM 接口。没有 STA 初始化时它会在
        某些系统上静默不工作 —— 表现为"点了启用、UAC 不弹、什么也没发生"，
@@ -1002,7 +1020,7 @@ int Pb_Run(HINSTANCE hInst, BOOL selftest)
     Pb_Trace(L"message loop exit (WM_QUIT) -> cleanup");
     Pb_MachineShutdown();       /* P6：写 stop flag，不留孤儿采集器；enable flag 保留供下次自启 */
     Pb_AppCleanup(&app, &ini);
-    Pb_Trace(L"=== PulseBar exit clean ===");
+    Pb_Trace(L"=== Vitals exit clean ===");
     if (SUCCEEDED(hrCo)) CoUninitialize();
     return 0;
 }
@@ -1152,7 +1170,7 @@ int Pb_FwSelftest(HINSTANCE hInst)
         printf("  rule[%d] dir=%d act=%d on=%d proto=%ls lport=%ls rport=%ls name=%ls\n",
                i, rows[i].dir, rows[i].action, rows[i].enabled,
                rows[i].proto, rows[i].localPorts, rows[i].remotePorts, rows[i].name);
-    Pb_FwRuleOpen(&app, exe, L"PulseBar.exe（自测）");
+    Pb_FwRuleOpen(&app, exe, L"Vitals.exe（自测）");
     {
         FILE *f = fopen("selftest_fw.txt", "w");
         if (f) {
@@ -1245,6 +1263,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR lpCmdLine, int nCmdS
     (void)hPrev;
     (void)nCmdShow;
     (void)lpCmdLine;
+
+    /* 改名遗留：先把旧状态目录搬过来，之后所有读写才落到 %LOCALAPPDATA%\Vitals */
+    Pb_StateMigrate();
 
     if (!mode) return Pb_Run(hInst, FALSE);
     Pb_ConsoleInit();

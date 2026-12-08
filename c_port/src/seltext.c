@@ -9,7 +9,7 @@
 
    与原「单击选行 + Ctrl+C 复制整行」共存：单击 anchor==caret 视为无字符选区，
    复制回退到 Pb_TableCopy；拖动才形成字符选区。滚动/排序/刷新会 Pb_SelClear。 */
-#include "pulsebar.h"
+#include "vitals.h"
 
 #define PB_SEL_MAXCTX   12
 #define PB_SEL_MAXRUNS  600

@@ -2,7 +2,7 @@
    这里用 INetFwPolicy2::Rules 的 _NewEnum 逐条比对 ApplicationName，
    命中的规则在自绘窗口里列出来——这是"指到该项"能做到的最准确形态。
    只读，不改任何规则；需要修改时给一个跳 wf.msc 的按钮。 */
-#include "pulsebar.h"
+#include "vitals.h"
 /* netfw.h 用 DEFINE_GUID 声明 CLSID/IID，默认只是 extern；
    定义 INITGUID 让它在本 TU 里落成实体，省掉 -luuid 的依赖。 */
 #define INITGUID
@@ -400,7 +400,7 @@ void Pb_FwRuleOpen(PbApp *app, const WCHAR *exePath, const WCHAR *name)
         y = wa.top + ((wa.bottom - wa.top) - Pb_S(app, FW_H)) / 2;
     }
     g_fwWnd = CreateWindowExW(
-        0, PB_CLASS_FWRULE, L"PulseBar \x00B7 该程序的防火墙规则",
+        0, PB_CLASS_FWRULE, L"Vitals \x00B7 该程序的防火墙规则",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
         x, y, Pb_S(app, FW_W), Pb_S(app, FW_H),
         NULL, NULL, app->hInst, app);

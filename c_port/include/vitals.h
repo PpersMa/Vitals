@@ -1,5 +1,5 @@
-#ifndef PULSEBAR_H
-#define PULSEBAR_H
+#ifndef VITALS_H
+#define VITALS_H
 
 #define WIN32_LEAN_AND_MEAN
 #ifndef _WIN32_WINNT
@@ -26,10 +26,10 @@ BOOL WINAPI IsUserAnAdmin(void);
 #define PB_DETAIL_W 1080
 #define PB_DETAIL_H 712
 
-#define PB_CLASS_BAR    L"PulseBar.Bar"
-#define PB_CLASS_DETAIL L"PulseBar.Detail"
-#define PB_CLASS_SETTINGS L"PulseBar.Settings"
-#define PB_CLASS_FWRULE   L"PulseBar.FwRule"
+#define PB_CLASS_BAR    L"Vitals.Bar"
+#define PB_CLASS_DETAIL L"Vitals.Detail"
+#define PB_CLASS_SETTINGS L"Vitals.Settings"
+#define PB_CLASS_FWRULE   L"Vitals.FwRule"
 
 /* 设置窗（96dpi 逻辑像素，随 Pb_S 一起放大） */
 #define PB_SET_W        520
@@ -41,12 +41,17 @@ BOOL WINAPI IsUserAnAdmin(void);
 #define PB_TABLE_W      1040
 #define PB_HEADER_H     16
 #define PB_ROW_H        20
-#define PB_ROW_NET      184
-#define PB_ROW_MACH     271
-#define PB_TY_NET       224
-#define PB_TH_NET       408
-#define PB_TY_MACH      312
-#define PB_TH_MACH      320
+#define PB_ROW_NET      180
+#define PB_ROW_MACH     180
+/* v0.1 纵向节奏重排：4 主卡(72..136) → 指标带(148..174) → 工具行(180..206，搜索框与排序按钮)
+   → 表格(212..632)。原先机器窗第二排 4 张等大卡占 236..300，一屏只放得下 15 行；
+   压成一条指标带后，两窗表格都从 212 起，可视行数 19/15 → 20。 */
+#define PB_TY_NET       214
+#define PB_TH_NET       418
+#define PB_TY_MACH      214
+#define PB_TH_MACH      418
+#define PB_STRIP_Y      148
+#define PB_STRIP_H      26
 #define PB_SORT_X       562
 #define PB_SORT_W       66
 #define PB_SORT_H       26
@@ -57,10 +62,23 @@ BOOL WINAPI IsUserAnAdmin(void);
 #define PB_STATUS_Y     644
 #define PB_STATUS_TY    653
 #define PB_CARD_TOP1    72
-#define PB_CARD_TOP2    172
 #define PB_CARD_W       248
 #define PB_CARD_H       64
 #define PB_CARD_STEP    264
+
+/* 卡片底部迷你曲线：最近 60 个采样点（默认 1s 一点 = 60 秒）。
+   只存值、按窗口内最大值归一，历史不进磁盘。 */
+#define PB_SPARK_N      60
+typedef struct PbSpark {
+    float v[PB_SPARK_N];
+    int   n;        /* 已存样本数（<= PB_SPARK_N） */
+    int   head;     /* 下一个写入槽 */
+    float max;      /* 当前窗口最大值，绘图用 */
+} PbSpark;
+
+/* 卡片与曲线的对应关系（下标即 PbSpark 数组下标，-1 表示这条卡不带曲线） */
+enum { PB_SPK_DOWN, PB_SPK_UP, PB_SPK_CPU, PB_SPK_GPU, PB_SPK_RAM, PB_SPK_COUNT };
+void Pb_SparkPush(PbSpark *s, double v);
 
 #define PB_ID_SEARCH      100
 #define PB_ID_SORT_BASE   200
@@ -231,6 +249,7 @@ typedef struct PbApp {
     HINSTANCE hInst;
     PbNet     net;           /* M2 网络快照 */
     PbSensors sensors;       /* M3 传感器快照：worker 写，UI 只读 */
+    PbSpark   spark[PB_SPK_COUNT];  /* 卡片迷你曲线（60 点滚动窗口） */
     BOOL      sensorsValid;  /* FALSE = 整帧失效，8 格全 '-' */
     PbCfg     cfg;           /* 温度阈值 60/70/85 */
     PbProcSnap proc;         /* M3 进程快照：worker 发布，UI 只读 */
@@ -302,6 +321,9 @@ int   Pb_ConnRows(PbConnSnap *out);
 #define PB_FIXTURE_BADJSON  2
 #define PB_FIXTURE_MISSING  3
 void  Pb_StateDir(WCHAR *dir, DWORD cch);
+/* v0.1 改名：%LOCALAPPDATA%\NetSpeedLite → \Vitals。启动最早调用一次，
+   把旧目录里的状态文件搬过来（不覆盖新文件，搬空的旧目录才删除）。 */
+void  Pb_StateMigrate(void);
 int   Pb_FixtureRead(double *down, double *up, DWORD *ageMs);
 void  Pb_StateSnapshot(void);
 BOOL  Pb_StateUntouched(void);
@@ -379,7 +401,7 @@ BOOL     Pb_FileSha256(const WCHAR *path, WCHAR *hex, int cch);
 BOOL     Pb_KillProcess(DWORD pid, WCHAR *msg, int cch);
 void     Pb_IntervalLabel(double seconds, WCHAR *out, int cch);   /* 菜单与 tip 同源 */
 
-/* 主程序生命周期日志 → %LOCALAPPDATA%\NetSpeedLite\app_run.log（每次启动覆盖）。
+/* 主程序生命周期日志 → %LOCALAPPDATA%\Vitals\app_run.log（每次启动覆盖）。
    存在的唯一理由：2026-12-08 出现"点了没反应、程序自己退出"，而事后无任何痕迹可查。 */
 void     Pb_Trace(const WCHAR *fmt, ...);
 void     Pb_TraceReset(void);
@@ -442,7 +464,7 @@ const WCHAR *Pb_FontScaleLabel(int pct);  /* 100/115/130/150 -> 标准/中/大/�
 int   Pb_FontScaleNext(int pct, int dir); /* 在四档里取下一档（dir=±1），越界夹住 */
 /* P3：跳转 Windows 防火墙（wf.msc 本身可看，改规则才要提权，故按钮后标「需管理员权限」） */
 void  Pb_ShellOpenFirewall(void);
-/* P6：机器温度采集器（复用 py 版已打包 NetSpeedLiteMachine.exe，普通权限即可出温度）。
+/* P6：机器温度采集器（复用 py 版已打包 VitalsMachine.exe，普通权限即可出温度）。
    开关状态持久化在 machine_enable.flag，不进 config.json；退出写 machine_stop.flag。 */
 void  Pb_MachineAutoStart(void);
 void  Pb_MachineShutdown(void);
@@ -515,4 +537,4 @@ int   Pb_SettingsSelfCheck(PbApp *app, WCHAR *out, int cch);
 int   Pb_SettingsSelftest(HINSTANCE hInst);
 int   Pb_FwSelftest(HINSTANCE hInst);
 
-#endif /* PULSEBAR_H */
+#endif /* VITALS_H */

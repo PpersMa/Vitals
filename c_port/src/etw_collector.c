@@ -1,4 +1,4 @@
-/* PulseBarEtw.exe —— ETW 每进程流量采集器（独立提权进程）
+/* VitalsEtw.exe —— ETW 每进程流量采集器（独立提权进程）
    与 Python 版 etw_collector.py 同协议：只写文件，主程序只读文件。
 
    关键设计（每一条都对应一次实测踩坑）：
@@ -35,11 +35,11 @@
 #include <stdlib.h>
 #include <shellapi.h>
 #include <psapi.h>      /* GetProcessMemoryInfo：M6③ 私有内存自报，免得非要提权去测别人 */
-/* 同 pulsebar.h：mingw 此处不声明它，显式补一条消警告（BOOL 与 int 同宽） */
+/* 同 vitals.h：mingw 此处不声明它，显式补一条消警告（BOOL 与 int 同宽） */
 BOOL WINAPI IsUserAnAdmin(void);
 
-#define SESSION      L"PulseBarEtw"
-#define MUTEX_NAME   L"Local\\PulseBarEtw"
+#define SESSION      L"VitalsEtw"
+#define MUTEX_NAME   L"Local\\VitalsEtw"
 #define MAXBUF       (64u << 20)
 
 static const GUID GUID_KERNEL_NETWORK =
@@ -76,7 +76,7 @@ static LONG g_eventsLost = 0;
 static LONG g_bufLost = 0;
 static volatile LONG g_stop = 0;
 static volatile LONG g_pumpDone = 0;
-/* 日志：selftest 写 m5_selftest.log，生产路径写 %LOCALAPPDATA%\NetSpeedLite\etw_run.log。
+/* 日志：selftest 写 m5_selftest.log，生产路径写 %LOCALAPPDATA%\Vitals\etw_run.log。
    放在最前面，因为 EtwStart（失败定位）也要用。 */
 static FILE *g_slog = NULL;
 #define SLOG(...) do { printf(__VA_ARGS__); if (g_slog) { fprintf(g_slog, __VA_ARGS__); fflush(g_slog); } } while (0)
@@ -85,7 +85,7 @@ static int g_enableAlt = 0;      /* 1 = V1 被拒、走了 V2 + IGNORE_KEYWORD_0
 /* ---- 启用参数的两套候选，运行期自己选 -------------------------------------
    这台机器上被证实"收到过事件"的配置只有两套，且互相矛盾：
      A 首选：props.EnableFlags=NETWORK_TCPIP + EnableTraceEx2(kw=0x8000000000000010, level=4)
-             —— 来源 %LOCALAPPDATA%\NetSpeedLite\pyetw_diag.log（Python 版唯一成功的一次，
+             —— 来源 %LOCALAPPDATA%\Vitals\pyetw_diag.log（Python 版唯一成功的一次，
                 keywords=9223372036854775824、level=4）。别处一直用的 kw=0 并不在
                 `logman query providers` 给出的关键字表里（该表只有 0x10/0x20/Analytic）。
      B 备选：EnableFlags=0 + EnableTraceEx2(kw=0, level=5)
@@ -334,7 +334,7 @@ static void StateDir(WCHAR *out, DWORD cch)
 {
     DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", out, cch);
     if (n == 0 || n >= cch - 24) { out[0] = 0; return; }
-    wcscat(out, L"\\NetSpeedLite\\");
+    wcscat(out, L"\\Vitals\\");
     CreateDirectoryW(out, NULL);
 }
 
@@ -1033,7 +1033,7 @@ int wmain(int argc, wchar_t **argv)
         freopen("CONOUT$", "w", stdout);
         freopen("CONOUT$", "w", stderr);
         g_slog = fopen("m5_selftest.log", "w");
-        SLOG("=== PulseBarEtw selftest admin=%d seconds=%d ===\n",
+        SLOG("=== VitalsEtw selftest admin=%d seconds=%d ===\n",
              (int)IsUserAnAdmin(), seconds);
         rc = Selftest(seconds, 1);
         SLOG("SELFTEST_DONE rc=%d\n", rc);

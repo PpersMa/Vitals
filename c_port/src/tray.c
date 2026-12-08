@@ -1,6 +1,6 @@
 /* 托盘：必须先于任务栏 attach 注册（实测顺序反了会卡 3~7s）
    菜单/1s tick/worker 通知都在这里汇合 */
-#include "pulsebar.h"
+#include "vitals.h"
 #include <shellapi.h>
 
 #define PB_TRAY_MSG (WM_APP + 1)
@@ -17,7 +17,7 @@ void Pb_TipUpdate(PbApp *app)
 
     if (!app) return;
     Pb_IntervalLabel(app->cfg.interval > 0.0 ? app->cfg.interval : 1.0, label, 24);
-    swprintf(tip, 128, L"PulseBar · 刷新 %s", label);
+    swprintf(tip, 128, L"Vitals · 刷新 %s", label);
     if (wcscmp(tip, app->nid.szTip) == 0) return;
     wcsncpy(app->nid.szTip, tip, 127);
     app->nid.szTip[127] = 0;
@@ -118,6 +118,16 @@ void Pb_TickRefresh(PbApp *app)
     Pb_NetSample(&app->net);
     app->sensorsValid = (Pb_SensorSample(&app->sensors) == 0);
     Pb_TimeNow(app->netUpdated, 16);
+
+    /* 卡片曲线：每个刷新周期一个点，单位与卡片一致（网速 B/s、负载 %、内存 %）。
+       传感器无效时不推点——推 NaN 会把整条曲线画成断线，不如冻结上一帧好看。 */
+    Pb_SparkPush(&app->spark[PB_SPK_DOWN], app->net.down);
+    Pb_SparkPush(&app->spark[PB_SPK_UP],   app->net.up);
+    if (app->sensorsValid) {
+        if (!isnan(app->sensors.cpu_load)) Pb_SparkPush(&app->spark[PB_SPK_CPU], app->sensors.cpu_load);
+        if (!isnan(app->sensors.gpu_load)) Pb_SparkPush(&app->spark[PB_SPK_GPU], app->sensors.gpu_load);
+        if (!isnan(app->sensors.ram_load)) Pb_SparkPush(&app->spark[PB_SPK_RAM], app->sensors.ram_load);
+    }
 
     /* ETW 只读文件：采集器死活由文件年龄判定，不靠进程句柄 */
     etwChanged = Pb_EtwPoll(app);

@@ -1,6 +1,6 @@
 /* 详情窗消息分支：绘制/按钮四态/排序筛选/滚动/选择/复制
    行为逐条对齐 netspeed_lite.py :2049-2263 */
-#include "pulsebar.h"
+#include "vitals.h"
 #include <commctrl.h>
 #include <tlhelp32.h>
 #include <shlobj.h>     /* ILCreateFromPathW / SHOpenFolderAndSelectItems */

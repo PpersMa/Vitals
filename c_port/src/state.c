@@ -1,9 +1,9 @@
 /* M2 状态桥：selftest 专用 fixture 只读；生产路径永不读。
    真实状态文件只有 3 个（config.json 在程序目录，不在状态目录） */
-#include "pulsebar.h"
+#include "vitals.h"
 #include <shlobj.h>
 
-#define PB_SUBDIR L"\\NetSpeedLite\\"
+#define PB_SUBDIR L"\\Vitals\\"
 #define PB_FIXTURE L"selftest_net_fixture.json"
 
 static const WCHAR *PB_REAL_FILES[3] = {
@@ -23,6 +23,37 @@ void Pb_StateDir(WCHAR *dir, DWORD cch)
     if (n == 0 || n >= cch) { dir[0] = 0; return; }
     if (wcslen(dir) + wcslen(PB_SUBDIR) + 1 >= cch) { dir[0] = 0; return; }
     wcscat(dir, PB_SUBDIR);
+}
+
+/* v0.1 改名：状态目录 NetSpeedLite → Vitals。
+   首次启动把旧目录里的状态文件搬过来，不复制、不覆盖：搬完旧目录自然变空，
+   用户已有的累计流量与配置不会因为改名而归零。
+   etw_stop.flag 故意不搬——那是"停止"信号，搬过去会让采集器一启动就自杀。 */
+void Pb_StateMigrate(void)
+{
+    static const WCHAR *files[] = {
+        L"config.json", L"etw_stats.json", L"etw_totals.json",
+        L"etw_auto.flag", L"machine_enable.flag", L"machine_stats.json",
+        L"app_run.log", L"etw_run.log"
+    };
+    WCHAR base[MAX_PATH], oldd[MAX_PATH], newd[MAX_PATH], o[MAX_PATH], n[MAX_PATH];
+    DWORD i, len = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+
+    if (len == 0 || len >= MAX_PATH) return;
+    swprintf(oldd, MAX_PATH, L"%s\\NetSpeedLite", base);
+    if (GetFileAttributesW(oldd) == INVALID_FILE_ATTRIBUTES) return;
+    swprintf(newd, MAX_PATH, L"%s\\Vitals", base);
+    CreateDirectoryW(newd, NULL);
+
+    for (i = 0; i < sizeof(files) / sizeof(files[0]); ++i) {
+        swprintf(o, MAX_PATH, L"%s\\%s", oldd, files[i]);
+        swprintf(n, MAX_PATH, L"%s\\%s", newd, files[i]);
+        if (GetFileAttributesW(o) == INVALID_FILE_ATTRIBUTES) continue;
+        if (GetFileAttributesW(n) != INVALID_FILE_ATTRIBUTES) continue;
+        MoveFileExW(o, n, MOVEFILE_COPY_ALLOWED);
+    }
+    /* 只删空目录；旧目录里若还有别的文件（诊断日志等）就整目录留着，不动用户数据 */
+    RemoveDirectoryW(oldd);
 }
 
 static void Pb_NormLower(const WCHAR *in, WCHAR *out, DWORD cch)

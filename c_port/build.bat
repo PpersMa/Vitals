@@ -11,7 +11,7 @@ set "ROOT=%~dp0"
 set "SRC=%ROOT%src"
 set "INC=%ROOT%include"
 set "RES=%ROOT%res"
-set "OUT=%ROOT%dist\PulseBar.exe"
+set "OUT=%ROOT%dist\Vitals.exe"
 
 if not exist "%ROOT%dist" mkdir "%ROOT%dist"
 
@@ -22,7 +22,7 @@ if not exist "%GCC%" (
 
 rem 应用图标 + 版本信息：windres 需把 app.ico 作为相对资源，先切到 res 目录
 pushd "%RES%"
-"%WINDRES%" -i pulsebar.rc -o pulsebar.res --input-format=rc --output-format=coff
+"%WINDRES%" -i vitals.rc -o vitals.res --input-format=rc --output-format=coff
 if errorlevel 1 (
   popd
   echo [BUILD] FAIL: windres errorlevel=%errorlevel%
@@ -35,7 +35,7 @@ popd
   "%SRC%\main.c" "%SRC%\util.c" "%SRC%\jsonlite.c" "%SRC%\cfg.c" ^
   "%SRC%\bar.c" "%SRC%\tray.c" "%SRC%\wndproc.c" "%SRC%\detail.c" ^
   "%SRC%\netmon.c" "%SRC%\state.c" "%SRC%\sensor.c" "%SRC%\proc.c" "%SRC%\table.c" "%SRC%\etw.c" "%SRC%\settings.c" "%SRC%\fwrule.c" "%SRC%\seltext.c" ^
-  "%RES%\pulsebar.res" ^
+  "%RES%\vitals.res" ^
   -o "%OUT%" ^
   -Wl,--gc-sections -Wl,--subsystem,windows -static-libgcc -static ^
   -luser32 -lgdi32 -lshell32 -lmsimg32 -luxtheme -ladvapi32 ^
@@ -48,7 +48,7 @@ if errorlevel 1 (
 
 rem M5: the ETW collector is a separate elevated exe, linked on its own
 "%GCC%" -std=c11 -Os -Wall -Wextra -DUNICODE -D_UNICODE -mwindows -municode ^
-  "%SRC%\etw_collector.c" -o "%ROOT%dist\PulseBarEtw.exe" ^
+  "%SRC%\etw_collector.c" -o "%ROOT%dist\VitalsEtw.exe" ^
   -Wl,--subsystem,windows -static-libgcc -static -ladvapi32 -lshell32 -lpsapi -liphlpapi -lws2_32
 
 if errorlevel 1 (

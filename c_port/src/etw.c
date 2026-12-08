@@ -1,15 +1,15 @@
 /* M5：ETW 采集器桥（主程序侧）
-   采集器是独立提权进程 PulseBarEtw.exe，只通过文件通信：
+   采集器是独立提权进程 VitalsEtw.exe，只通过文件通信：
      etw_stats.json  采集器写、主程序读（enabled/updated/since/totals/rates/names）
      etw_totals.json 累计持久化（采集器自己维护）
      etw_stop.flag   主程序写、采集器轮询后退出
      etw_reset.flag  主程序写、采集器清零累计
    Python 版 stop_etw_collector 只删 flag 从不创建（等于停止无效），M6 在此修正。 */
-#include "pulsebar.h"
+#include "vitals.h"
 #include <shellapi.h>
 #include <shlobj.h>
 
-#define PB_ETW_EXE      L"PulseBarEtw.exe"
+#define PB_ETW_EXE      L"VitalsEtw.exe"
 #define PB_ETW_STOP     L"etw_stop.flag"
 #define PB_ETW_RESET    L"etw_reset.flag"
 
@@ -66,12 +66,12 @@ int Pb_EtwStart(PbApp *app)
     if (app->etwRequested) return -2;
     if (!EtwExePath(exe, MAX_PATH)) {
         app->etwReason = PB_ETW_R_EXE_MISSING;
-        EtwMsg(app, NULL, L"ETW 未启用 \x00B7 缺少 PulseBarEtw.exe");
+        EtwMsg(app, NULL, L"ETW 未启用 \x00B7 缺少 VitalsEtw.exe");
         return -1;
     }
     if (GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES) {
         app->etwReason = PB_ETW_R_EXE_MISSING;
-        EtwMsg(app, NULL, L"ETW 未启用 \x00B7 缺少 PulseBarEtw.exe");
+        EtwMsg(app, NULL, L"ETW 未启用 \x00B7 缺少 VitalsEtw.exe");
         return -1;
     }
 

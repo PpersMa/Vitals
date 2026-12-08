@@ -1,6 +1,6 @@
 /* 详情窗：创建（搜索框 + owner-draw 按钮）与绘制（标题/饰条/卡片/状态行/表格）
    视觉规格逐项取自 netspeed_lite.py :934-1064、:1258-1278、:1454-1540 */
-#include "pulsebar.h"
+#include "vitals.h"
 #include <math.h>
 #include <commctrl.h>
 
@@ -177,7 +177,7 @@ HWND Pb_DetailCreate(PbApp *app, BOOL machine)
     pane->hoverRow = -1;
     pane->hoverBtn = -1;
 
-    wcscpy(title, machine ? L"PulseBar \x00B7 机器监视器" : L"PulseBar \x00B7 网络监视器");
+    wcscpy(title, machine ? L"Vitals \x00B7 机器监视器" : L"Vitals \x00B7 网络监视器");
 
     /* 外框 = 设计宽度 + 竖滚动条宽度：WS_VSCROLL 会吃掉 17px 客户区宽度，
        否则 20+1040=1060 的表格/按钮右端会被裁（Python 基线同缺陷） */
@@ -213,41 +213,68 @@ static void Pb_TextRight(HDC hdc, PbApp *app, int xRight, int y, const WCHAR *s,
     Pb_Text(hdc, app, xRight - sz.cx, y, s, c, font);
 }
 
-static COLORREF Pb_CardColor(int bar)
-{
-    switch (bar) {
-    case 0: return Pb_Color(7);
-    case 1: return Pb_Color(8);
-    case 2: return Pb_Color(9);
-    default: return Pb_Color(10);
-    }
-}
-
-static const WCHAR *Pb_CardFoot(const WCHAR *label)
-{
-    /* "累计"分两种口径：ETW 的累计跨重启连续，本次运行的只在本进程内。
-       原先是按前缀一律返回"跨重启"，导致"· 本次运行"底下写着跨重启，自相矛盾。 */
-    if (!wcsncmp(label, L"累计", 2))
-        return wcsstr(label, L"本次运行") ? L"本次进程内累计" : L"跨重启连续累计";
-    if (!wcscmp(label, L"网卡下载 \x00B7 实时")) return L"全流量 \x00B7 与任务栏同源";
-    if (!wcscmp(label, L"网卡上传 \x00B7 实时")) return L"全流量 \x00B7 与任务栏同源";
-    if (!wcscmp(label, L"进程归因 D / U"))     return L"下表逐行相加 \x00B7 不含回环 UDP";
-    if (!wcscmp(label, L"CPU 温度 / 功率")) return L"封装温度 \x00B7 封装功耗";
-    if (!wcscmp(label, L"GPU 温度 / 功率")) return L"显卡温度 \x00B7 板卡功耗";
-    if (!wcscmp(label, L"负载 CPU / GPU")) return L"实时利用率";
-    if (!wcscmp(label, L"内存 已用 / 总")) return L"物理内存占用";
-    if (!wcscmp(label, L"进程总数")) return L"当前活跃进程";
-    if (!wcscmp(label, L"进程内存合计")) return L"Working Set 合计";
-    if (!wcscmp(label, L"磁盘读合计")) return L"全系统读速率";
-    if (!wcscmp(label, L"磁盘写合计")) return L"全系统写速率";
-    return L"";
-}
-
 /* 四格按客户区实际宽度等分，不再用固定 PB_CARD_STEP。
    固定步长在放大字号/高 DPI 时会把第 3、4 格推出窗口（2026-12-08 实测：
    窗口 800px、缩放因子 1.36，四格需 1431px，第 3 格只剩 70px 可见）。 */
+/* ---------- 卡片迷你曲线（最近 60 秒） ----------
+   只做一件事：让「现在多少」和「刚才什么趋势」出现在同一个视觉单元里。
+   历史上没有存盘，程序一关就清空——它不是统计，是给眼睛看的形状。 */
+void Pb_SparkPush(PbSpark *s, double v)
+{
+    int i;
+    s->v[s->head] = (float)(v > 0.0 ? v : 0.0);
+    s->head = (s->head + 1) % PB_SPARK_N;
+    if (s->n < PB_SPARK_N) ++s->n;
+    s->max = 0.0f;
+    for (i = 0; i < s->n; ++i)
+        if (s->v[i] > s->max) s->max = s->v[i];
+}
+
+static COLORREF Pb_SparkColor(int idx)
+{
+    switch (idx) {
+    case PB_SPK_DOWN: return Pb_Color(7);
+    case PB_SPK_UP:   return Pb_Color(8);
+    case PB_SPK_CPU:  return Pb_Color(9);
+    case PB_SPK_GPU:  return Pb_Color(10);
+    default:          return Pb_Color(6);
+    }
+}
+
+/* 归一用窗口最大值，但设一个下限，否则闲置时 3 B/s 的抖动会被拉满整卡，
+   看着像在跑满带宽。下限取 64 KB/s（网速）与 5%（负载）之外的通用做法：
+   由调用方把「无意义的小值」先归零，这里只负责不许 0 除。 */
+static void Pb_PaintSpark(PbApp *app, HDC hdc, int x, int y, int w, int h, int idx)
+{
+    const PbSpark *s;
+    HPEN pen, old;
+    POINT pt[PB_SPARK_N];
+    float top;
+    int i, n;
+
+    if (idx < 0 || idx >= PB_SPK_COUNT || w < Pb_S(app, 12) || h < Pb_S(app, 6)) return;
+    s = &app->spark[idx];
+    if (s->n < 2) return;                 /* 一个点画不出趋势，宁可不画 */
+    top = s->max;
+    if (top < 1e-6f) return;              /* 全程为 0：留空比画一条贴着底边的线干净 */
+    n = s->n;
+    for (i = 0; i < n; ++i) {
+        int slot = (s->head - n + i + PB_SPARK_N * 2) % PB_SPARK_N;
+        pt[i].x = x + (i * (w - 1)) / (n - 1);
+        pt[i].y = y + h - 1 - (int)((s->v[slot] / top) * (float)(h - 1));
+        if (pt[i].y < y) pt[i].y = y;
+        if (pt[i].y > y + h - 1) pt[i].y = y + h - 1;
+    }
+    pen = CreatePen(PS_SOLID, Pb_S(app, 1) > 1 ? Pb_S(app, 1) : 1, Pb_SparkColor(idx));
+    old = (HPEN)SelectObject(hdc, pen);
+    Polyline(hdc, pt, n);
+    SelectObject(hdc, old);
+    DeleteObject(pen);
+}
+
 static void Pb_PaintCards(PbApp *app, HWND hwnd, HDC hdc, int top, const WCHAR *labels[4],
-                          const WCHAR *values[4], COLORREF colors[4], const int bars[4])
+                          const WCHAR *values[4], COLORREF colors[4], const int bars[4],
+                          const int sparkIdx[4])
 {
     RECT cr;
     int i, margin, gap, w;
@@ -275,17 +302,98 @@ static void Pb_PaintCards(PbApp *app, HWND hwnd, HDC hdc, int top, const WCHAR *
         SetRect(&rr, x, t, x + w, t + Pb_S(app, 2));
         FillRect(hdc, &rr, app->brushes[bars[i]]);
 
-        Pb_Text(hdc, app, x + Pb_S(app, 12), t + Pb_S(app, 8), labels[i], Pb_Color(5), PB_F_NOTE);
+        Pb_Text(hdc, app, x + Pb_S(app, 12), t + Pb_S(app, 7), labels[i], Pb_Color(5), PB_F_NOTE);
         SelectObject(hdc, app->fonts[PB_F_NUM15]);
         SetTextColor(hdc, colors[i]);
         GetTextExtentPoint32W(hdc, values[i], (int)wcslen(values[i]), &sz);
         tx = x + w - Pb_S(app, 12) - sz.cx;
         /* 数值比卡片还宽时贴左边画，不许伸到隔壁卡上 */
         if (tx < x + Pb_S(app, 8)) tx = x + Pb_S(app, 8);
-        Pb_SelText(hdc, tx, t + Pb_S(app, 24), values[i], (int)wcslen(values[i]));
-        if (Pb_CardFoot(labels[i])[0])
-            Pb_Text(hdc, app, x + Pb_S(app, 12), t + Pb_S(app, 46),
-                    Pb_CardFoot(labels[i]), Pb_Color(13), PB_F_TINY);
+        Pb_SelText(hdc, tx, t + Pb_S(app, 21), values[i], (int)wcslen(values[i]));
+        /* 底部让给曲线：原来的 11px 灰注解（"每秒刷新""立即采样"）已删——
+           那种字既看不清、也不承担任何判断。 */
+        Pb_PaintSpark(app, hdc, x + Pb_S(app, 12), t + Pb_S(app, 43),
+                      w - Pb_S(app, 24), Pb_S(app, 14), sparkIdx[i]);
+    }
+}
+
+/* 指标带：一条通栏细条，放"扫一眼就够"的 4 个数字。
+   这些数原本是机器窗第二排 4 张等大卡（64px 高、每张只放一个数），
+   压成 26px 一条，把纵向空间还给表格（可视行数 15 → 21）。 */
+static void Pb_PaintStrip(PbApp *app, HDC hdc, int kind)
+{
+    WCHAR lab[5][24], val[5][48], tmp[48];
+    int n = 0, i, margin, seg, x, y, w;
+    HPEN op;
+    HBRUSH ob;
+
+    margin = Pb_S(app, 20);
+    w      = Pb_S(app, PB_TABLE_W);
+    y      = Pb_S(app, PB_STRIP_Y);
+
+    if (kind == PB_KIND_NET) {
+        int pids = 0, j;
+        for (j = 0; j < app->conns.n; ++j) {
+            int k, seen = 0;
+            for (k = 0; k < j; ++k)
+                if (app->conns.rows[k].pid == app->conns.rows[j].pid) { seen = 1; break; }
+            if (!seen) ++pids;
+        }
+        wcscpy(lab[n], L"连接");   swprintf(val[n++], 48, L"%d", app->conns.n);
+        wcscpy(lab[n], L"进程");   swprintf(val[n++], 48, L"%d", pids);
+        wcscpy(lab[n], L"统计源");
+        wcscpy(val[n++], app->etwOn ? L"每进程精确" : L"仅网卡总量");
+        wcscpy(lab[n], L"刷新");
+        swprintf(val[n++], 48, L"%.1f s", app->cfg.interval);
+    } else {
+        double sumR = 0.0, sumW = 0.0;
+        WCHAR r1[40], w1[40];
+        int j, hasIo = 0;
+        for (j = 0; j < app->procUi.n; ++j) {
+            PbProcRow *r = &app->procUi.rows[j];
+            if (!r->ioOK) continue;
+            sumR += r->rateR; sumW += r->rateW;
+            hasIo = 1;
+        }
+        wcscpy(lab[n], L"进程");   swprintf(val[n++], 48, L"%d", app->procUi.n);
+        wcscpy(lab[n], L"内存合计");
+        Pb_FmtBytesC(app->procUi.totalWs, tmp, 48);
+        if (!isnan(app->sensors.ram_load) && app->sensors.ram_load > 0.0)
+            swprintf(val[n++], 48, L"%s \x00B7 %.0f%%", tmp, app->sensors.ram_load);
+        else
+            wcsncpy(val[n++], tmp, 47);
+        {
+            WCHAR pw1[24], pw2[24];
+            Pb_FmtPow(app->sensors.cpu_power, pw1, 24);
+            Pb_FmtPow(app->sensors.gpu_power, pw2, 24);
+            wcscpy(lab[n], L"功率 CPU / GPU");
+            swprintf(val[n++], 48, L"%s / %s", pw1, pw2);
+        }
+        wcscpy(lab[n], L"磁盘 读 / 写");
+        if (hasIo) {
+            Pb_FormatSpeedFull(sumR, r1, 40);
+            Pb_FormatSpeedFull(sumW, w1, 40);
+            swprintf(val[n++], 48, L"%s / %s", r1, w1);
+        } else wcscpy(val[n++], L"—");
+    }
+
+    op = (HPEN)SelectObject(hdc, app->pens[2]);
+    ob = (HBRUSH)SelectObject(hdc, app->brushes[PB_BR_CARD]);
+    RoundRect(hdc, margin, y, margin + w, y + Pb_S(app, PB_STRIP_H), Pb_S(app, 6), Pb_S(app, 6));
+    SelectObject(hdc, op);
+    SelectObject(hdc, ob);
+
+    seg = w / (n > 0 ? n : 1);
+    SelectObject(hdc, app->fonts[PB_F_NOTE]);
+    for (i = 0; i < n; ++i) {
+        SIZE sz;
+        x = margin + i * seg + Pb_S(app, 12);
+        SetTextColor(hdc, Pb_Color(5));
+        TextOutW(hdc, x, y + Pb_S(app, 6), lab[i], (int)wcslen(lab[i]));
+        GetTextExtentPoint32W(hdc, lab[i], (int)wcslen(lab[i]), &sz);
+        SetTextColor(hdc, Pb_Color(4));
+        TextOutW(hdc, x + sz.cx + Pb_S(app, 6), y + Pb_S(app, 6),
+                 val[i], (int)wcslen(val[i]));
     }
 }
 
@@ -337,7 +445,7 @@ static void Pb_PaintNetCards(PbApp *app, PbPane *pane, HDC hdc)
     WCHAR labels[4][32], values[4][96];
     const WCHAR *lp[4], *vp[4];
     COLORREF colors[4];
-    int bars[4] = { 0, 1, 2, 3 };
+    int bars[4] = { 0, 1, 2, 3 }, spark[4];
     int i;
 
     /* 四格口径固定，不随开关变文案——文案一变比数字对不上更让人怀疑数据。
@@ -358,78 +466,66 @@ static void Pb_PaintNetCards(PbApp *app, PbPane *pane, HDC hdc)
         vp[i] = values[i];
         colors[i] = Pb_Color(4);
     }
-    Pb_PaintCards(app, pane->hwnd, hdc, PB_CARD_TOP1, lp, vp, colors, bars);
+    /* 只有卡 0/1 有"每秒"序列可画；归因与累计是另一套口径，画曲线会误导 */
+    spark[0] = PB_SPK_DOWN; spark[1] = PB_SPK_UP; spark[2] = -1; spark[3] = -1;
+    Pb_PaintCards(app, pane->hwnd, hdc, PB_CARD_TOP1, lp, vp, colors, bars, spark);
+    Pb_PaintStrip(app, hdc, PB_KIND_NET);
     (void)pane;
 }
 
+/* 机器窗四张主卡：每张一个指标 + 自己的 60 秒曲线。
+   原先 8 张等大卡（CPU 温/功率、GPU 温/功率、负载、内存 + 进程数/内存合计/磁盘读/写）
+   一屏只有 8 个数字、每张卡一半是空白；现在 4 张卡承担"曲线 + 当前值"，
+   剩下的汇总数字压进下面那条指标带。 */
 static void Pb_PaintMachCards(PbApp *app, PbPane *pane, HDC hdc)
 {
     PbSensors *s = &app->sensors;
     WCHAR labels[4][32], values[4][96];
     const WCHAR *lp[4], *vp[4];
     COLORREF colors[4];
-    int bars1[4] = { 0, 1, 2, 3 }, bars2[4] = { 0, 1, 2, 3 };
-    WCHAR t1[24], p1[24], t2[24], p2[24], a[40], b[40];
-    double load1 = NAN, load2 = NAN, ramUsed = NAN, ramLoad = NAN;
+    int bars[4] = { 0, 1, 2, 3 }, spark[4];
+    WCHAR a[40], b[40], t1[24], t2[24];
+    double cpuL = NAN, gpuL = NAN, ramUsed = NAN, ramLoad = NAN, tmax = NAN;
     int i;
 
     if (app->sensorsValid) {
-        load1 = s->cpu_load; load2 = s->gpu_load;
+        cpuL = s->cpu_load; gpuL = s->gpu_load;
         ramUsed = s->ram_used; ramLoad = s->ram_load;
+        Pb_FmtLoad(cpuL, a, 40);
+        Pb_FmtLoad(gpuL, b, 40);
         Pb_FmtTemp(s->cpu_temp, t1, 24);
-        Pb_FmtPow(s->cpu_power, p1, 24);
         Pb_FmtTemp(s->gpu_temp, t2, 24);
-        Pb_FmtPow(s->gpu_power, p2, 24);
-        Pb_FmtLoad(s->cpu_load, a, 40);
-        Pb_FmtLoad(s->gpu_load, b, 40);
+        if (!isnan(s->cpu_temp) && !isnan(s->gpu_temp))
+            tmax = (s->cpu_temp > s->gpu_temp) ? s->cpu_temp : s->gpu_temp;
+        else if (!isnan(s->cpu_temp)) tmax = s->cpu_temp;
+        else if (!isnan(s->gpu_temp)) tmax = s->gpu_temp;
     } else {
-        wcscpy(t1, L"-"); wcscpy(p1, L"-"); wcscpy(t2, L"-"); wcscpy(p2, L"-");
-        wcscpy(a, L"-"); wcscpy(b, L"-");
+        wcscpy(a, L"—"); wcscpy(b, L"—");
+        wcscpy(t1, L"—"); wcscpy(t2, L"—");
     }
 
-    wcscpy(labels[0], L"CPU 温度 / 功率");
-    swprintf(values[0], 96, L"%s / %s", t1, p1);
-    colors[0] = Pb_TempColor4(app->sensorsValid ? s->cpu_temp : NAN,
-                              app->cfg.temp_warm, app->cfg.temp_hot, app->cfg.temp_crit);
-    wcscpy(labels[1], L"GPU 温度 / 功率");
-    swprintf(values[1], 96, L"%s / %s", t2, p2);
-    colors[1] = Pb_TempColor4(app->sensorsValid ? s->gpu_temp : NAN,
-                              app->cfg.temp_warm, app->cfg.temp_hot, app->cfg.temp_crit);
-    wcscpy(labels[2], L"负载 CPU / GPU");
-    swprintf(values[2], 96, L"%s / %s", a, b);
-    colors[2] = Pb_Color(4);
-    wcscpy(labels[3], L"内存 已用 / 总");
-    if (isnan(ramUsed)) wcscpy(values[3], L"-");
+    wcscpy(labels[0], L"CPU 负载");
+    wcscpy(values[0], a);
+    colors[0] = Pb_Color(4);
+    wcscpy(labels[1], L"GPU 负载");
+    wcscpy(values[1], b);
+    colors[1] = Pb_Color(4);
+    wcscpy(labels[2], L"内存 已用 / 总");
+    if (isnan(ramUsed)) wcscpy(values[2], L"—");
     else if (!isnan(ramLoad) && ramLoad > 0.0)
-        swprintf(values[3], 96, L"%.1f GB / %.1f GB \x00B7 %.0f%%",
-                 ramUsed, ramUsed / (ramLoad / 100.0), ramLoad);
-    else swprintf(values[3], 96, L"%.1f GB", ramUsed);
-    colors[3] = Pb_Color(4);
+        swprintf(values[2], 96, L"%.1f / %.1f GB", ramUsed, ramUsed / (ramLoad / 100.0));
+    else swprintf(values[2], 96, L"%.1f GB", ramUsed);
+    colors[2] = Pb_Color(4);
+    /* 温度是唯一按阈值变色的卡：取 CPU/GPU 里更高的那个决定颜色 */
+    wcscpy(labels[3], L"温度 CPU / GPU");
+    swprintf(values[3], 96, L"%s / %s", t1, t2);
+    colors[3] = Pb_TempColor4(tmax, app->cfg.temp_warm, app->cfg.temp_hot,
+                              app->cfg.temp_crit);
 
     for (i = 0; i < 4; ++i) { lp[i] = labels[i]; vp[i] = values[i]; }
-    Pb_PaintCards(app, pane->hwnd, hdc, PB_CARD_TOP1, lp, vp, colors, bars1);
-
-    /* 第二排：进程表汇总 */
-    {
-        double sumR = 0.0, sumW = 0.0;
-        int j, hasIo = 0;
-        for (j = 0; j < app->procUi.n; ++j) {
-            PbProcRow *r = &app->procUi.rows[j];
-            if (!r->ioOK) continue;
-            sumR += r->rateR; sumW += r->rateW;
-            hasIo = 1;
-        }
-        wcscpy(labels[0], L"进程总数");
-        swprintf(values[0], 96, L"%d", app->procUi.n);
-        wcscpy(labels[1], L"进程内存合计");
-        Pb_FmtBytesC(app->procUi.totalWs, values[1], 96);
-        wcscpy(labels[2], L"磁盘读合计");
-        if (hasIo) Pb_FormatSpeedFull(sumR, values[2], 96); else wcscpy(values[2], L"-");
-        wcscpy(labels[3], L"磁盘写合计");
-        if (hasIo) Pb_FormatSpeedFull(sumW, values[3], 96); else wcscpy(values[3], L"-");
-        for (i = 0; i < 4; ++i) { lp[i] = labels[i]; vp[i] = values[i]; colors[i] = Pb_Color(4); }
-        Pb_PaintCards(app, pane->hwnd, hdc, PB_CARD_TOP2, lp, vp, colors, bars2);
-    }
+    spark[0] = PB_SPK_CPU; spark[1] = PB_SPK_GPU; spark[2] = PB_SPK_RAM; spark[3] = -1;
+    Pb_PaintCards(app, pane->hwnd, hdc, PB_CARD_TOP1, lp, vp, colors, bars, spark);
+    Pb_PaintStrip(app, hdc, PB_KIND_MACH);
     (void)pane;
 }
 
@@ -493,8 +589,8 @@ void Pb_DetailPaint(HWND hwnd, PbApp *app, PbPane *pane, HDC hdc)
     SetBkMode(hdc, TRANSPARENT);
 
     Pb_Text(hdc, app, Pb_S(app, 20), Pb_S(app, 16),
-            pane->kind == PB_KIND_NET ? L"PulseBar \x00B7 网络监视器"
-                                      : L"PulseBar \x00B7 机器监视器",
+            pane->kind == PB_KIND_NET ? L"Vitals \x00B7 网络监视器"
+                                      : L"Vitals \x00B7 机器监视器",
             Pb_Color(4), PB_F_TITLE);
 
     /* accent 40x3：青 #4FC8E8 -> 紫 #7A6CF0（565 顶点色），失败退实心 */

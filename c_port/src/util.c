@@ -1,5 +1,5 @@
 /* 格式化与颜色工具：数值全部取自 netspeed_lite.py B+ 色板 :314-331 */
-#include "pulsebar.h"
+#include "vitals.h"
 #include <math.h>
 
 /* COLORREF = 0x00BBGGRR */
@@ -221,7 +221,7 @@ static const WCHAR *TracePath(void)
     if (g_tracePath[0]) return g_tracePath;
     n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
     if (n == 0 || n >= MAX_PATH) return NULL;
-    _snwprintf(g_tracePath, MAX_PATH, L"%s\\NetSpeedLite\\app_run.log", base);
+    _snwprintf(g_tracePath, MAX_PATH, L"%s\\Vitals\\app_run.log", base);
     return g_tracePath;
 }
 

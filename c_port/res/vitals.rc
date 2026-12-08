@@ -17,12 +17,12 @@ BEGIN
     BEGIN
         BLOCK "080404b0"
         BEGIN
-            VALUE "CompanyName",      "PulseBar"
-            VALUE "FileDescription",  "PulseBar - taskbar net speed and machine status"
+            VALUE "CompanyName",      "Vitals"
+            VALUE "FileDescription",  "Vitals - taskbar net speed and machine status"
             VALUE "FileVersion",      "0.1.0.0"
-            VALUE "InternalName",     "PulseBar"
-            VALUE "OriginalFilename", "PulseBar.exe"
-            VALUE "ProductName",      "PulseBar"
+            VALUE "InternalName",     "Vitals"
+            VALUE "OriginalFilename", "Vitals.exe"
+            VALUE "ProductName",      "Vitals"
             VALUE "ProductVersion",   "0.1.0.0"
         END
     END

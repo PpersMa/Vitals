@@ -1,6 +1,6 @@
 /* 自绘表格：列定义 / 视图构建（筛选+排序）/ 绘制 / 命中 / 复制
    全部口径来自 netspeed_lite.py :340-395、:1600-1809、:1857-1896 */
-#include "pulsebar.h"
+#include "vitals.h"
 #include <math.h>
 #include <stdlib.h>
 #include <wctype.h>

@@ -3,22 +3,22 @@
    记住旧尺寸（还要逐个 WM_SETFONT），自绘反而只有一处真源。
    自启的真源是注册表 HKCU\...\Run，界面每次绘制都去查，不留本地缓存。
    温度阈值/间隔的真源是 config.json，改完即 Pb_CfgSave，两侧同读一份 cfg。 */
-#include "pulsebar.h"
+#include "vitals.h"
 #include <windowsx.h>   /* GET_X_LPARAM */
 #include <shlobj.h>
 
 #define SET_RUNKEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
-#define SET_RUNVAL L"PulseBar"
+#define SET_RUNVAL L"Vitals"
 
 /* ---------- P6：机器温度采集 ----------
-   采集器 = py 版已打包的 NetSpeedLiteMachine.exe（LibreHardwareMonitor 后端），
-   与 C 版共读 %LOCALAPPDATA%\NetSpeedLite\machine_stats.json 和 machine_stop.flag。
+   采集器 = py 版已打包的 VitalsMachine.exe（LibreHardwareMonitor 后端），
+   与 C 版共读 %LOCALAPPDATA%\Vitals\machine_stats.json 和 machine_stop.flag。
    2026-12-08 20:50 实测：admin=false 也能拿到 cpu_temp/gpu_temp=42.0，
    所以用 open 不用 runas —— 不弹 UAC；功率/显存要 MSR/Ring0，保持 '-'。
    开关状态用 flag 文件持久化（不进 config.json，避免动 cfg schema）。 */
 #define SET_MACH_ENABLE L"machine_enable.flag"
 #define SET_MACH_STOP   L"machine_stop.flag"
-#define SET_MACH_EXE    L"NetSpeedLiteMachine.exe"
+#define SET_MACH_EXE    L"VitalsMachine.exe"
 
 static BOOL MachineExePath(WCHAR *out, DWORD cch)
 {
@@ -122,11 +122,11 @@ static void SetDedupeStartup(void)
 {
     WCHAR dir[MAX_PATH], lnk[MAX_PATH], dst[MAX_PATH];
     if (SHGetFolderPathW(NULL, CSIDL_STARTUP, NULL, 0, dir) != S_OK) return;
-    swprintf(lnk, MAX_PATH, L"%s\\PulseBar.lnk", dir);
+    swprintf(lnk, MAX_PATH, L"%s\\Vitals.lnk", dir);
     if (GetFileAttributesW(lnk) == INVALID_FILE_ATTRIBUTES) return;
     swprintf(dst, MAX_PATH, L"%s.disabled", lnk);
     if (MoveFileExW(lnk, dst, MOVEFILE_REPLACE_EXISTING))
-        Pb_Trace(L"settings: 去重 Startup\\PulseBar.lnk -> .disabled");
+        Pb_Trace(L"settings: 去重 Startup\\Vitals.lnk -> .disabled");
 }
 
 BOOL Pb_AutostartSet(BOOL on)
@@ -549,7 +549,7 @@ static void Pb_SettingsPaint(HWND hwnd, PbApp *app)
                    g_setMsg, Pb_Color(5), PB_F_NOTE);
     else
         SetTxt(hdc, app, Pb_S(app, 24), Pb_S(app, 424),
-               L"配置落在 %LOCALAPPDATA%\\NetSpeedLite\\config.json",
+               L"配置落在 %LOCALAPPDATA%\\Vitals\\config.json",
                Pb_Color(13), PB_F_TINY);
 
     SetPill(hdc, app, &r.btnClose, L"关闭", FALSE, PtInRect(&r.btnClose, cur) ? TRUE : FALSE);
@@ -729,7 +729,7 @@ static LRESULT CALLBACK Pb_SettingsProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                     Pb_FlagWrite(SET_MACH_ENABLE);
                     wcscpy(g_setMsg, L"已开启机器温度采集（温度无需提权）");
                 } else if (mrc == 1) {
-                    wcscpy(g_setMsg, L"缺少 NetSpeedLiteMachine.exe，无法开启");
+                    wcscpy(g_setMsg, L"缺少 VitalsMachine.exe，无法开启");
                 } else {
                     wcscpy(g_setMsg, L"采集器启动失败，详见 app_run.log");
                 }
@@ -821,7 +821,7 @@ void Pb_SettingsOpen(PbApp *app)
             y = wa.top + ((wa.bottom - wa.top) - Pb_S(app, PB_SET_H)) / 2;
         }
         app->hwndSettings = CreateWindowExW(
-            0, PB_CLASS_SETTINGS, L"PulseBar \x00B7 设置",
+            0, PB_CLASS_SETTINGS, L"Vitals \x00B7 设置",
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
             x, y, Pb_S(app, PB_SET_W), Pb_S(app, PB_SET_H),
             NULL, NULL, app->hInst, app);

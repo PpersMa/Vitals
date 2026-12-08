@@ -1,6 +1,6 @@
 /* M2 网络数据：GetIfTable2 64 位计数器 + TCP/UDP 双栈连接表
    与 Python 版 SpeedMonitor._counters(:675) / ConnWatcher.sample(:752) 对齐 */
-#include "pulsebar.h"
+#include "vitals.h"
 #include <iphlpapi.h>
 #include <netioapi.h>
 #include <stdlib.h>
