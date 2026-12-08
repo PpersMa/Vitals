@@ -4,6 +4,7 @@
 #include <commctrl.h>
 #include <tlhelp32.h>
 #include <shlobj.h>     /* ILCreateFromPathW / SHOpenFolderAndSelectItems */
+#include <wincrypt.h>   /* SHA256：VirusTotal 查文件用（advapi32，已链接） */
 
 #define PB_BTN_PROP L"PbBtnOld"
 
@@ -259,6 +260,191 @@ static BOOL Pb_ProcNameSnap(DWORD pid, WCHAR *out, DWORD cch)
     return ok;
 }
 
+/* ---------- 方案 A：右键就是操作入口，不依赖外部工具 ----------
+   2026-12-09 定案：Win10 没有可靠的「外部工具定位」路径——taskmgr 无 PID 参数
+   也没有搜索框，procexp 的 /s: 与 Filter 框实测都不接受程序化输入。
+   但用户真实诉求只有两件：「方便直接关」「查资料」，两件都不需要跳转。
+   所以把动作放在自己的菜单里：结束进程 / 搜索 / VirusTotal / 文件属性 / 复制。
+   全部本地 API，不依赖任何第三方程序行为，失败也一定看得见。 */
+
+#define PB_ROW_MENU_COPYPID  1005
+#define PB_ROW_MENU_COPYPATH 1006
+#define PB_ROW_MENU_KILL     1007
+#define PB_ROW_MENU_SEARCH   1008
+#define PB_ROW_MENU_VT       1009
+#define PB_ROW_MENU_PROPS    1010
+
+#define PB_HASH_CHUNK (64 * 1024)
+
+static BOOL Pb_CopyText(HWND owner, const WCHAR *s)
+{
+    size_t n = wcslen(s);
+    HGLOBAL hm = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)(n + 1) * sizeof(WCHAR));
+    BOOL ok = FALSE;
+
+    if (!hm) return FALSE;
+    {
+        WCHAR *p = (WCHAR *)GlobalLock(hm);
+        if (p) {
+            memcpy(p, s, (n + 1) * sizeof(WCHAR));
+            GlobalUnlock(hm);
+            if (OpenClipboard(owner)) {
+                EmptyClipboard();
+                ok = SetClipboardData(CF_UNICODETEXT, hm) != NULL;
+                CloseClipboard();
+            }
+        }
+        if (!ok) GlobalFree(hm);
+    }
+    return ok;
+}
+
+/* UTF-8 百分号编码：搜索词里可能有空格或中文，直接拼 URL 会断 */
+static void Pb_UrlEncode(const WCHAR *in, WCHAR *out, int cch)
+{
+    static const char *hexd = "0123456789ABCDEF";
+    char u8[512];
+    int n, i, o = 0;
+
+    n = WideCharToMultiByte(CP_UTF8, 0, in, -1, u8, (int)sizeof(u8), NULL, NULL);
+    if (n <= 1) {
+        wcsncpy(out, in, (size_t)(cch - 1));
+        out[cch - 1] = 0;
+        return;
+    }
+    for (i = 0; i < n - 1 && o < cch - 4; ++i) {
+        unsigned char c = (unsigned char)u8[i];
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+            (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') {
+            out[o++] = (WCHAR)c;
+        } else {
+            out[o++] = L'%';
+            out[o++] = (WCHAR)hexd[c >> 4];
+            out[o++] = (WCHAR)hexd[c & 15];
+        }
+    }
+    out[o] = 0;
+}
+
+/* 整文件 SHA256。大文件要读满，必须放后台线程，否则界面卡住。
+   同时对外开放：main.c 的 --hashfile= 用它自证（与 certutil 对账）。 */
+BOOL Pb_FileSha256(const WCHAR *path, WCHAR *hex, int cch)
+{
+    HCRYPTPROV prov = 0;
+    HCRYPTHASH hash = 0;
+    HANDLE f = INVALID_HANDLE_VALUE;
+    BYTE *buf = NULL;
+    BYTE digest[32];
+    DWORD rd = 0, dlen = 32;
+    BOOL ok = FALSE, readOk = TRUE;
+    int i;
+
+    if (cch < 65) return FALSE;
+    if (!CryptAcquireContextW(&prov, NULL, NULL, PROV_RSA_AES, CRYPT_VERIFYCONTEXT))
+        return FALSE;
+    if (!CryptCreateHash(prov, CALG_SHA_256, 0, 0, &hash)) {
+        CryptReleaseContext(prov, 0);
+        return FALSE;
+    }
+    f = CreateFileW(path, GENERIC_READ,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+    if (f == INVALID_HANDLE_VALUE) goto done;
+    buf = (BYTE *)malloc(PB_HASH_CHUNK);
+    if (!buf) goto done;
+    for (;;) {
+        if (!ReadFile(f, buf, PB_HASH_CHUNK, &rd, NULL)) { readOk = FALSE; break; }
+        if (rd == 0) break;
+        if (!CryptHashData(hash, buf, rd, 0)) { readOk = FALSE; break; }
+    }
+    if (readOk && CryptGetHashParam(hash, HP_HASHVAL, digest, &dlen, 0)) {
+        for (i = 0; i < 32; ++i)
+            swprintf(hex + i * 2, (size_t)(cch - i * 2), L"%02x", digest[i]);
+        ok = TRUE;
+    }
+done:
+    if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+    free(buf);
+    if (hash) CryptDestroyHash(hash);
+    if (prov) CryptReleaseContext(prov, 0);
+    return ok;
+}
+
+typedef struct { WCHAR path[MAX_PATH]; WCHAR name[260]; } PbHashJob;
+
+/* 算完直接开浏览器。失败时退回搜索该文件名，不让用户点完什么也没发生。 */
+static DWORD WINAPI Pb_HashThread(LPVOID param)
+{
+    PbHashJob *j = (PbHashJob *)param;
+    WCHAR hex[80], url[320], enc[512];
+
+    if (Pb_FileSha256(j->path, hex, 80)) {
+        swprintf(url, 320, L"https://www.virustotal.com/gui/file/%s", hex);
+        ShellExecuteW(NULL, L"open", url, NULL, NULL, SW_SHOWNORMAL);
+    } else {
+        Pb_UrlEncode(j->name, enc, 512);
+        swprintf(url, 320, L"https://www.bing.com/search?q=%s", enc);
+        ShellExecuteW(NULL, L"open", url, NULL, NULL, SW_SHOWNORMAL);
+    }
+    free(j);
+    return 0;
+}
+
+/* 结束进程的纯逻辑：不弹框、不碰界面，便于自检直接调用。
+   返回 TRUE=已发出终止；FALSE 时 msg 是可直接展示的原因。
+   权限边界：同用户普通进程直接成功；System / 其他用户 / 受保护进程返回 5；
+   PPL（csrss、services 等）即使管理员也拒绝——内核保护，只能如实报错。 */
+BOOL Pb_KillProcess(DWORD pid, WCHAR *msg, int cch)
+{
+    HANDLE h;
+    BOOL ok;
+    DWORD err;
+
+    if (pid == 0 || pid == 4) {
+        wcsncpy(msg, L"空闲 / 系统进程不可结束", (size_t)(cch - 1));
+        msg[cch - 1] = 0;
+        return FALSE;
+    }
+    h = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
+    if (!h) {
+        err = GetLastError();
+        swprintf(msg, (size_t)cch, L"结束失败 \x00B7 拒绝访问(%lu) \x00B7 受保护进程",
+                 (unsigned long)err);
+        return FALSE;
+    }
+    ok = TerminateProcess(h, 1);
+    err = ok ? 0 : GetLastError();
+    CloseHandle(h);
+    if (ok) {
+        swprintf(msg, (size_t)cch, L"已结束 PID %lu", (unsigned long)pid);
+        return TRUE;
+    }
+    swprintf(msg, (size_t)cch, L"结束失败 \x00B7 错误码 %lu", (unsigned long)err);
+    return FALSE;
+}
+
+/* 菜单入口：确认 → 执行 → 写状态栏。危险项必须二次确认，默认按钮为「否」。 */
+static void Pb_KillProc(PbApp *app, HWND owner, DWORD pid, const WCHAR *name)
+{
+    WCHAR msg[360], res[64];
+    BOOL ok;
+
+    swprintf(msg, 360,
+             L"结束 %s（PID %lu）？\n\n该进程未保存的数据会丢失。\n"
+             L"系统保护的进程会拒绝操作。",
+             (name && name[0]) ? name : L"该进程", (unsigned long)pid);
+    if (MessageBoxW(owner, msg, L"确认结束进程",
+                    MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) != IDYES)
+        return;
+
+    ok = Pb_KillProcess(pid, res, 64);
+    wcsncpy(app->copyMsg, res, 63);
+    app->copyMsg[63] = 0;
+    app->copyMsgTick = GetTickCount64();
+    Pb_Trace(L"row menu kill: pid=%lu ok=%d msg=%s",
+             (unsigned long)pid, ok ? 1 : 0, res);
+}
+
 void Pb_RowMenuShow(PbApp *app, PbPane *pane, int viewRow, POINT pt)
 {
     HMENU menu;
@@ -298,6 +484,25 @@ void Pb_RowMenuShow(PbApp *app, PbPane *pane, int viewRow, POINT pt)
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     AppendMenuW(menu, MF_STRING | (path[0] ? 0U : MF_GRAYED),
                 PB_ROW_MENU_OPEN, L"打开文件所在位置");
+    AppendMenuW(menu, MF_STRING | (path[0] ? 0U : MF_GRAYED),
+                PB_ROW_MENU_COPYPATH, L"复制完整路径");
+    {
+        WCHAR cpid[64];
+        swprintf(cpid, 64, L"复制 PID \x00B7 %lu", (unsigned long)pid);
+        AppendMenuW(menu, MF_STRING, PB_ROW_MENU_COPYPID, cpid);
+    }
+    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+    /* 查资料：搜索 / VirusTotal / 属性，三项都不离开本程序即可发起 */
+    {
+        WCHAR s1[100];
+        swprintf(s1, 100, L"在网上搜索 %s", name[0] ? name : L"此进程");
+        AppendMenuW(menu, MF_STRING, PB_ROW_MENU_SEARCH, s1);
+    }
+    AppendMenuW(menu, MF_STRING | (path[0] ? 0U : MF_GRAYED),
+                PB_ROW_MENU_VT, L"VirusTotal 查此文件（SHA256）");
+    AppendMenuW(menu, MF_STRING | (path[0] ? 0U : MF_GRAYED),
+                PB_ROW_MENU_PROPS, L"文件属性（签名 / 版本）");
+    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     /* 「只看此进程」优先于跳外部工具：列表过滤在我们自己手里，一定生效。
        procexp 的 /s: 与 Filter 框实测都不接受程序化输入（2026-12-08 四次实验），
        所以真正的「定位」得由本程序自己完成。 */
@@ -314,6 +519,9 @@ void Pb_RowMenuShow(PbApp *app, PbPane *pane, int viewRow, POINT pt)
     /* wf.msc 是整机规则表，没法定位到某一条；这项只是带着 pid 跳过去，
        文案里写清"需管理员权限"，不让用户以为能一步跳到该进程的规则行。 */
     AppendMenuW(menu, MF_STRING, PB_ROW_MENU_FW, L"该进程防火墙规则\x2026");
+    /* 危险项固定放最下，且带 …（后面有确认框），避免顺手点错杀进程 */
+    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(menu, MF_STRING, PB_ROW_MENU_KILL, L"结束此进程\x2026");
 
     cmd = (UINT)TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD,
                                pt.x, pt.y, 0, pane->hwnd, NULL);
@@ -340,6 +548,65 @@ void Pb_RowMenuShow(PbApp *app, PbPane *pane, int viewRow, POINT pt)
             Pb_Trace(L"row menu open: pid=%lu hr=0x%08lX", (unsigned long)pid,
                      (unsigned long)hr);
         }
+    } else if (cmd == PB_ROW_MENU_COPYPID) {
+        WCHAR num[24];
+        swprintf(num, 24, L"%lu", (unsigned long)pid);
+        if (Pb_CopyText(pane->hwnd, num))
+            swprintf(app->copyMsg, 64, L"已复制 PID %lu", (unsigned long)pid);
+        else
+            wcscpy(app->copyMsg, L"复制 PID 失败 \x00B7 剪贴板被占用");
+        app->copyMsgTick = GetTickCount64();
+    } else if (cmd == PB_ROW_MENU_COPYPATH && path[0]) {
+        if (Pb_CopyText(pane->hwnd, path)) wcscpy(app->copyMsg, L"已复制完整路径");
+        else                               wcscpy(app->copyMsg, L"复制路径失败 \x00B7 剪贴板被占用");
+        app->copyMsgTick = GetTickCount64();
+    } else if (cmd == PB_ROW_MENU_SEARCH) {
+        WCHAR enc[512], url[640];
+        if (!name[0]) swprintf(name, 260, L"%lu", (unsigned long)pid);
+        Pb_UrlEncode(name, enc, 512);
+        swprintf(url, 640, L"https://www.bing.com/search?q=%s", enc);
+        if ((INT_PTR)ShellExecuteW(NULL, L"open", url, NULL, NULL, SW_SHOWNORMAL) <= 32) {
+            wcscpy(app->copyMsg, L"打不开浏览器 \x00B7 请检查默认浏览器");
+            app->copyMsgTick = GetTickCount64();
+        }
+        Pb_Trace(L"row menu search: pid=%lu q=%s", (unsigned long)pid, name);
+    } else if (cmd == PB_ROW_MENU_VT && path[0]) {
+        /* 大文件读满才出哈希，必须后台算，否则点一下界面卡几秒 */
+        PbHashJob *job = (PbHashJob *)malloc(sizeof(PbHashJob));
+        if (job) {
+            HANDLE th;
+            wcsncpy(job->path, path, MAX_PATH - 1);
+            job->path[MAX_PATH - 1] = 0;
+            wcsncpy(job->name, name, 259);
+            job->name[259] = 0;
+            th = CreateThread(NULL, 0, Pb_HashThread, job, 0, NULL);
+            if (th) {
+                CloseHandle(th);
+                wcscpy(app->copyMsg, L"正在计算 SHA256 \x00B7 完成后打开 VirusTotal");
+            } else {
+                free(job);
+                wcscpy(app->copyMsg, L"无法启动计算线程");
+            }
+        } else {
+            wcscpy(app->copyMsg, L"内存不足 \x00B7 无法计算哈希");
+        }
+        app->copyMsgTick = GetTickCount64();
+    } else if (cmd == PB_ROW_MENU_PROPS && path[0]) {
+        /* 打开文件属性页：签名者、版本、大小一次看全，比我们自己拼字段可信 */
+        SHELLEXECUTEINFOW sei;
+        ZeroMemory(&sei, sizeof(sei));
+        sei.cbSize = sizeof(sei);
+        sei.fMask  = SEE_MASK_INVOKEIDLIST;
+        sei.lpVerb = L"properties";
+        sei.lpFile = path;
+        sei.nShow  = SW_SHOWNORMAL;
+        if (!ShellExecuteExW(&sei)) {
+            wcscpy(app->copyMsg, L"打不开文件属性");
+            app->copyMsgTick = GetTickCount64();
+        }
+        Pb_Trace(L"row menu props: pid=%lu", (unsigned long)pid);
+    } else if (cmd == PB_ROW_MENU_KILL) {
+        Pb_KillProc(app, pane->hwnd, pid, name);
     } else if (cmd == PB_ROW_MENU_ONLYPID) {
         /* 这是唯一 100% 生效的「定位」：过滤发生在自己的视图里，不依赖任何外部程序 */
         if (pane->pidFilter == pid) {

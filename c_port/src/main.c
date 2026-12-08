@@ -22,6 +22,8 @@ static BOOL g_shot = FALSE;   /* --shot：把两个详情窗渲染成 BMP */
 static WCHAR g_sfName[64];
 /* --fw-path=<exe>：selftest=fw 用它代替自身路径，验证"能匹配到真实规则" */
 static WCHAR g_fwPathArg[MAX_PATH];
+/* --hashfile=<exe>：只算 SHA256 后退出，用于和 certutil 对账（VirusTotal 那项的真验证） */
+static WCHAR g_hashFile[MAX_PATH];
 
 /* 返回 0=正常启动，1=m1，2=net，3=proc，4=ui，5=real，6..9=etw 族，
    10=dpi，11=settings，-1=--selftest= 前缀命中但入口没注册（必须 SKIP 退 77，不能静默起 GUI） */
@@ -47,6 +49,12 @@ static int Pb_SelftestMode(int argc, LPWSTR *argv, int *iters)
             wcsncpy(g_fwPathArg, argv[i] + 10, MAX_PATH - 1);
             g_fwPathArg[MAX_PATH - 1] = 0;
         }
+        else if (wcsncmp(argv[i], L"--hashfile=", 11) == 0) {
+            wcsncpy(g_hashFile, argv[i] + 11, MAX_PATH - 1);
+            g_hashFile[MAX_PATH - 1] = 0;
+            mode = 14;
+        }
+        else if (wcscmp(argv[i], L"--killtest") == 0) mode = 15;
         else if (wcsncmp(argv[i], L"--dpi-sim=", 10) == 0)
             Pb_DpiSimSet(_wtoi(argv[i] + 10));
         else if (wcsncmp(argv[i], L"--selftest=", 11) == 0) {
@@ -1170,6 +1178,63 @@ int Pb_FwSelftest(HINSTANCE hInst)
     return 0;
 }
 
+/* --hashfile=：只算 SHA256 后退出。用它与 certutil -hashfile 对账，
+   证明 VirusTotal 那项打开的是"这个文件"而不是别的。 */
+static int Pb_HashSelftest(void)
+{
+    WCHAR hex[80];
+    BOOL ok = Pb_FileSha256(g_hashFile, hex, 80);
+    FILE *f;
+
+    printf("HASH %ls\n", ok ? hex : L"(fail)");
+    /* GUI 子系统的 stdout 在管道里不一定拿得到，落一份文件才验得实 */
+    f = _wfopen(L"hash_selftest.txt", L"w, ccs=UTF-8");
+    if (f) {
+        fwprintf(f, L"%s\n", ok ? hex : L"(fail)");
+        fclose(f);
+    }
+    return ok ? 0 : 1;
+}
+
+/* --killtest：起一个无害 ping 子进程当靶子，走与右键菜单同一条 Pb_KillProcess，
+   再确认它真的退出——「结束此进程」不能只凭编译通过就交货。 */
+static int Pb_KillSelftest(void)
+{
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    WCHAR msg[128], pmsg[128], line[220];
+    WCHAR cmd[] = L"ping.exe -n 60 127.0.0.1";
+    BOOL killed, gone, protectOk;
+    DWORD waitRc;
+    FILE *f;
+
+    ZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+    ZeroMemory(&pi, sizeof(pi));
+    if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW,
+                        NULL, NULL, &si, &pi)) {
+        printf("KILL fail create=%lu\n", (unsigned long)GetLastError());
+        return 2;
+    }
+    Sleep(400);
+    killed = Pb_KillProcess(pi.dwProcessId, msg, 128);
+    waitRc = WaitForSingleObject(pi.hProcess, 3000);
+    gone   = (waitRc == WAIT_OBJECT_0);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+
+    /* 反例：PID 4 必须被拒，证明这个入口不会连系统进程一起杀 */
+    protectOk = !Pb_KillProcess(4, pmsg, 128);
+
+    swprintf(line, 220, L"KILL pid=%lu killed=%d gone=%d protect=%d msg=%s",
+             (unsigned long)pi.dwProcessId, killed ? 1 : 0, gone ? 1 : 0,
+             protectOk ? 1 : 0, msg);
+    printf("%ls\n", line);
+    f = _wfopen(L"kill_selftest.txt", L"w, ccs=UTF-8");
+    if (f) { fwprintf(f, L"%ls\n", line); fclose(f); }
+    return (killed && gone && protectOk) ? 0 : 1;
+}
+
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR lpCmdLine, int nCmdShow)
 {
     int argc = 0;
@@ -1191,6 +1256,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR lpCmdLine, int nCmdS
     if (mode >= 6 && mode <= 9) return Pb_EtwSelftest(mode);
     if (mode == 10) return Pb_DpiSelftest(hInst);
     if (mode == 11) return Pb_SettingsSelftest(hInst);
+    if (mode == 14) return Pb_HashSelftest();
+    if (mode == 15) return Pb_KillSelftest();
     if (mode == 12) return Pb_FwSelftest(hInst);
     if (mode == 13) return Pb_EtwAutoSelftest();
     return Pb_M1Selftest(hInst);

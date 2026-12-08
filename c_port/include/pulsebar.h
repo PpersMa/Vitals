@@ -373,6 +373,10 @@ void     Pb_FormatSpeedBar(double bps, WCHAR *out, int cch);
 /* 网络数值唯一取数入口：0=网卡下载 1=网卡上传 2=进程归因 3=累计。
    任务栏与网络详情四格共用，保证同一屏两处总量逐字符一致。 */
 void     Pb_NetCardValue(const PbApp *app, int idx, WCHAR *buf, int cch);
+/* 整文件 SHA256（VirusTotal 用）；--hashfile= 自检也走它 */
+BOOL     Pb_FileSha256(const WCHAR *path, WCHAR *hex, int cch);
+/* 结束进程纯逻辑（不弹框）；--killtest 自检与右键菜单共用 */
+BOOL     Pb_KillProcess(DWORD pid, WCHAR *msg, int cch);
 void     Pb_IntervalLabel(double seconds, WCHAR *out, int cch);   /* 菜单与 tip 同源 */
 
 /* 主程序生命周期日志 → %LOCALAPPDATA%\NetSpeedLite\app_run.log（每次启动覆盖）。
