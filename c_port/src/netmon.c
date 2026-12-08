@@ -599,14 +599,17 @@ static const WCHAR *Pb_LookupName(DWORD pid, WCHAR *buf, int cch)
         }
         if (base && base[0]) {
             wcsncpy(buf, base, cch - 1); buf[cch - 1] = 0;
-        } else if (GetLastError() == ERROR_ACCESS_DENIED) {
-            wcscpy(buf, L"?");
+        } else if (hp) {
+            /* 拿到句柄但读不到路径 = 系统/受保护进程（PID 4、System 等）。
+               旧版显示裸 "?"，一屏几个问号像列表坏了；改成显示 PID 至少能认行。 */
+            swprintf(buf, cch, L"PID:%lu", (unsigned long)pid);
         } else {
             wcscpy(buf, L"(已退出)");
         }
     }
-    /* 只缓存成功结果，失败下轮重查（进程可能稍后出现） */
-    if (wcscmp(buf, L"?") && wcscmp(buf, L"(已退出)")) {
+    /* 只缓存成功结果，失败下轮重查（进程可能稍后出现）
+       PID: 兜底和 (已退出) 都不缓存：受保护进程可能随后可读，退出进程可能复用 PID。 */
+    if (wcsncmp(buf, L"PID:", 4) != 0 && wcscmp(buf, L"(已退出)")) {
         if (g_nmN >= PB_NM_CACHE) g_nmN = 0;
         g_nm[g_nmN].pid = pid;
         wcsncpy(g_nm[g_nmN].name, buf, 259);

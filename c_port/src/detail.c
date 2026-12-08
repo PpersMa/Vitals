@@ -167,7 +167,11 @@ HWND Pb_DetailCreate(PbApp *app, BOOL machine)
     pane->app  = app;
     pane->kind = kind;
     pane->dpi  = app->dpi ? app->dpi : 96;
-    pane->sortKey = 0;                 /* net=↓实时 / mach=内存（:997） */
+    /* net 默认按「连接」降序：本机 ETW 零事件时实时/总量四列全 0，
+       按 ↓实时 排序会退化成进程枚举源序（问号/具名混排，看着像"乱"）。
+       连接数来自 GetExtendedTcpTable、与 ETW 无关，始终有值且反映活跃度。
+       mach 仍默认内存。用户点表头可随时切回 ↓实时。 */
+    pane->sortKey = (kind == PB_KIND_NET) ? 4 : 0;   /* net=连接 / mach=内存 */
     pane->sortDesc = 1;
     pane->filterMode = 0;
     pane->hoverRow = -1;
@@ -494,9 +498,11 @@ void Pb_DetailPaint(HWND hwnd, PbApp *app, PbPane *pane, HDC hdc)
             /* "运行中"必须附带"确实收到了事件"。2026-12-08 真机实测：会话建得起、
                启用被接受，但 Kernel-Network 全程零事件（实时/文件/两种启用参数全零），
                同一秒另一提供者能实时收 633 条 → 回调链路是好的，是这台机器不发这个事件。
-               这种状态说"运行中"就是撒谎，8s 后改说"未返回事件"。 */
-            if (app->etw.calls <= 0 && app->etwOnTick &&
-                (GetTickCount64() - app->etwOnTick) > PB_ETW_BOOT_MS)
+               这种状态说"运行中"就是撒谎。
+               2026-12-08 二次修正：原判据要等 8s 宽限期才改口，但用户重新启用后
+               立刻截图仍看到"运行中"（宽限期内），以为有数据。dbg[6]=0 是确定性证据，
+               采集器日志也写了 NO_EVENTS，无需再等——只要拿到一帧且 calls=0 就如实说。 */
+            if (app->etw.calls <= 0 && app->etwOnTick)
                 txt = L"ETW 已启用 \x00B7 本机未返回事件";
             else
                 txt = L"ETW 精确统计：运行中";
