@@ -115,6 +115,7 @@ void Pb_TickRefresh(PbApp *app)
 {
     BOOL etwChanged;
 
+    Pb_BarFollow(app);              /* 托盘图标增减 / 折叠按钮出现时，条子跟着通知区左缘走 */
     Pb_NetSample(&app->net);
     app->sensorsValid = (Pb_SensorSample(&app->sensors) == 0);
     Pb_MachineWatch();              /* 采集器崩了在这里自愈 */

@@ -520,6 +520,17 @@ static int Pb_VerifySpark(void)
     return ok;
 }
 
+/* 条子跟随自检（2026-12-14）：通知区左缘左移 60px 时 x 必须等量左移，
+   且「取不到通知区」要退回兜底算法。只验纯计算，不动真任务栏。 */
+static int Pb_VerifyBarFollow(const PbApp *app)
+{
+    int w = 200;
+    int x1 = Pb_BarX(app, 1920, 1700, w);   /* 通知区左缘 1700 */
+    int x2 = Pb_BarX(app, 1920, 1640, w);   /* 折叠按钮出现，左缘被挤到 1640 */
+    int x3 = Pb_BarX(app, 1920, -1, w);     /* 取不到通知区 */
+    return (x2 == x1 - 60 && x3 != x1) ? 1 : 0;
+}
+
 /* 「只看此进程」自检：筛完只能剩该 PID 的行，且必须能恢复全量。
    加这条是因为「跳外部工具高亮」已确认做不到，这个功能成了唯一的"定位"手段，
    不能只写不验。 */
@@ -635,7 +646,7 @@ int Pb_UiSelftest(HINSTANCE hInst)
     WCHAR clip[256] = { 0 };
     int copyLines = 0, copyKey = 0, sel1 = 0, esc0 = 0;
     int sortNet = 0, filtNet = 0, sortMach = 0, filtMach = 0, onlyPid = 0, cardSync = 0;
-    int sparkOk = 0;
+    int sparkOk = 0, barFollow = 0;
     int colsNet = 0, colsMach = 0, spanNet = 0, spanMach = 0;
     int scrollPage = 0, scrollWheel = 0, scrollMax = 0;
     int visNet, visMach, barW = 0, barH = 0, barLogW = 0, barLogH = 0;
@@ -729,6 +740,7 @@ int Pb_UiSelftest(HINSTANCE hInst)
     onlyPid  = Pb_VerifyOnlyPid(&app, netP);
     cardSync = Pb_VerifyCardSync(&app);
     sparkOk  = Pb_VerifySpark();
+    barFollow = Pb_VerifyBarFollow(&app);
     sortMach = Pb_VerifySortCommands(&app, machP, kExpectMach);
     app.etwOn = 0;
     Pb_EtwFree(&app.etw);
@@ -829,7 +841,7 @@ int Pb_UiSelftest(HINSTANCE hInst)
            colsNet == 10 && colsMach == 9 && spanNet == PB_TABLE_W && spanMach == PB_TABLE_W &&
            app.gradientOk >= 1 && app.gradientFail == 0 &&
            sortNet == 7 && filtNet == 3 && sortMach == 7 && filtMach == 0 &&
-           onlyPid == 1 && cardSync == 1 &&
+           onlyPid == 1 && cardSync == 1 && barFollow == 1 &&
            scrollPage == Pb_TableVisRows(PB_KIND_NET) && scrollWheel == 3 &&
            scrollPage <= scrollMax && sel1 && esc0 &&
            copyKey == 1 &&
@@ -843,9 +855,9 @@ int Pb_UiSelftest(HINSTANCE hInst)
            (long)(app.drawItemCount - drawBefore), bcNet.total, bcMach.total,
            colsNet, colsMach, spanNet, spanMach,
            (long)app.gradientOk, (long)app.gradientFail, app.dpi, visNet, visMach);
-    printf("sort=%d/%d filter=%d/%d sort_mach=%d/%d filter_mach=%d only_pid=%d card_sync=%d spark=%d\n",
+    printf("sort=%d/%d filter=%d/%d sort_mach=%d/%d filter_mach=%d only_pid=%d card_sync=%d spark=%d bar_follow=%d\n",
            sortNet, netP->nSort, filtNet, netP->nFilter, sortMach, machP->nSort, filtMach,
-           onlyPid, cardSync, sparkOk);
+           onlyPid, cardSync, sparkOk, barFollow);
     printf("scroll pagedown=%d wheel=%d max=%d ok=%d/%d\n",
            scrollPage, scrollWheel, scrollMax,
            scrollPage == visNet ? 1 : 0, scrollWheel == 3 ? 1 : 0);
@@ -883,9 +895,9 @@ int Pb_UiSelftest(HINSTANCE hInst)
                 (long)(app.drawItemCount - drawBefore), bcNet.total, bcMach.total,
                 colsNet, colsMach, spanNet, spanMach,
                 (long)app.gradientOk, (long)app.gradientFail, app.dpi, visNet, visMach);
-        fprintf(f, "sort=%d/%d filter=%d/%d sort_mach=%d/%d filter_mach=%d only_pid=%d card_sync=%d spark=%d\n",
+        fprintf(f, "sort=%d/%d filter=%d/%d sort_mach=%d/%d filter_mach=%d only_pid=%d card_sync=%d spark=%d bar_follow=%d\n",
                 sortNet, netP->nSort, filtNet, netP->nFilter, sortMach, machP->nSort, filtMach,
-                onlyPid, cardSync, sparkOk);
+                onlyPid, cardSync, sparkOk, barFollow);
         fprintf(f, "scroll pagedown=%d wheel=%d max=%d\n", scrollPage, scrollWheel, scrollMax);
         fprintf(f, "sel=%d esc=%d copy_key=%d copy_lines=%d head_ok=%d\n",
                 sel1, esc0, copyKey, copyLines,

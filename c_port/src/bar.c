@@ -67,6 +67,34 @@ HWND Pb_BarCreate(PbApp *app)
     return h;
 }
 
+/* 位置基准是通知区域（TrayNotifyWnd）的左边缘。
+   原来硬编码 rc.right - w - 48：48 是猜的，和图标数量 / DPI / 是否折叠无关，
+   实测直接把音量图标盖住了（2026-12-08 用户报障）。通知区域的窗口位置由
+   系统维护，"放到它左边"才是与图标数量无关的稳定语义。
+   2026-12-14 补：这套算法必须同时供 attach（启动时一次）与 Pb_BarFollow
+   （每次 tick 复核）使用，不能各算各的。故抽成纯函数，只吃数值、不碰窗口。 */
+int Pb_BarX(const PbApp *app, int trayW, int notifyLeft, int w)
+{
+    int x = trayW - w - Pb_SB(app, 48);      /* 兜底：找不到通知区时退回老算法 */
+    if (notifyLeft >= 0) {
+        int nx = notifyLeft - w - Pb_SB(app, 6);
+        if (nx >= 0 && nx + w <= trayW) x = nx;
+    }
+    if (x < 0) x = 0;
+    return x;
+}
+
+/* TrayNotifyWnd 左缘相对任务栏窗口左缘（与 Pb_BarAttach 原有口径一致）；
+   取不到返回 -1，让 Pb_BarX 走兜底。 */
+static int Pb_BarNotifyLeft(HWND tray)
+{
+    HWND notify = FindWindowExW(tray, NULL, L"TrayNotifyWnd", NULL);
+    RECT nr, tr;
+    if (!notify) return -1;
+    if (!GetWindowRect(notify, &nr) || !GetWindowRect(tray, &tr)) return -1;
+    return (int)(nr.left - tr.left);
+}
+
 BOOL Pb_BarAttach(PbApp *app)
 {
     HWND tray = FindWindowW(L"Shell_TrayWnd", NULL);
@@ -107,26 +135,14 @@ BOOL Pb_BarAttach(PbApp *app)
         Pb_Trace(L"bar clamp: tray_h=%ld bar_scale=%d w=%d h=%d",
                  (long)rc.bottom, app->bar_scale, w, hgt);
     }
-    x = rc.right - w - Pb_SB(app, 48);
-    /* 位置基准改为通知区域（TrayNotifyWnd）的左边缘。
-       原来硬编码 rc.right - w - 48：48 是猜的，和图标数量 / DPI / 是否折叠无关，
-       实测直接把音量图标盖住了（2026-12-08 用户报障）。通知区域的窗口位置由
-       系统维护，"放到它左边"这件事才是与图标数量无关的稳定语义。 */
-    {
-        HWND notify = FindWindowExW(tray, NULL, L"TrayNotifyWnd", NULL);
-        RECT nr, tr;
-        if (notify && GetWindowRect(notify, &nr) && GetWindowRect(tray, &tr)) {
-            int nx = (int)(nr.left - tr.left) - w - Pb_SB(app, 6);
-            if (nx >= 0 && nx + w <= rc.right) x = nx;
-        }
-    }
+    x = Pb_BarX(app, rc.right, Pb_BarNotifyLeft(tray), w);
     y = (rc.bottom - hgt) / 2;
-    if (x < 0) x = 0;
     if (y < 0) y = 0;
     /* 先换父再定位：SetParent 会重置坐标，顺序反了会偏到左上角 */
     SetParent(app->hwndBar, tray);
     SetWindowPos(app->hwndBar, HWND_TOP, x, y, w, hgt,
                  SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    app->barX = x;              /* Pb_BarFollow 用它判断"这一步要不要动" */
     /* 附着判定不能用 GetParent：本窗口带 WS_POPUP，GetParent 返回的是 owner（恒 NULL），
        于是这函数以前**永远返回 FALSE** → attached=0 → WM_LBUTTONUP 被 gate 掉，
        条子点不动（只能靠双击）。GetAncestor(GA_PARENT) 拿的是真父窗口。 */
@@ -137,6 +153,42 @@ void Pb_BarDetach(PbApp *app)
 {
     if (app->hwndBar && app->attached) SetParent(app->hwndBar, NULL);
     app->attached = FALSE;
+    app->barX = -1;
+}
+
+/* 托盘区布局复核（2026-12-14 用户报障：托盘多出一个图标 / 折叠按钮出现时，
+   通知区左缘被挤到左边，条子留在原位不动）。
+   Pb_BarAttach 只在启动（和设置页改字号）时算一次 x，之后没有任何重定位路径。
+   这里在每次 UI tick 调一次：用与 attach 完全相同的 Pb_BarX 重算，
+   只有 x 真的变了才发一个 SetWindowPos。不碰 SetParent、不重算 bar_scale——
+   那是 Pb_BarAttach 的职责，重复做会引入副作用。
+   不依赖系统消息：Windows 不保证托盘重排时发 WM_SETTINGCHANGE 之类的通知，
+   轮询是当前唯一可靠且成本可忽略的路子（一次 FindWindow + 两次 GetWindowRect）。 */
+void Pb_BarFollow(PbApp *app)
+{
+    HWND tray;
+    RECT rc, wr;
+    POINT org = { 0, 0 };
+    int w, hgt, x, y, actual;
+    if (!app || !app->hwndBar || !app->attached) return;
+    tray = FindWindowW(L"Shell_TrayWnd", NULL);
+    if (!tray || !GetClientRect(tray, &rc)) return;
+    /* 比较「窗口实际在哪」而不是「自己上次设了什么」：既能跟上通知区左缘变化，
+       也能纠正 explorer 或外部把子窗口挪走的情况。ClientToScreen 把客户区原点
+       换到屏幕坐标，这样 actual 与 SetWindowPos 的 x 是同一套口径。 */
+    if (!ClientToScreen(tray, &org) || !GetWindowRect(app->hwndBar, &wr)) return;
+    actual = (int)(wr.left - org.x);
+    w   = Pb_SB(app, PB_BAR_W);
+    hgt = Pb_SB(app, PB_BAR_H);
+    x   = Pb_BarX(app, rc.right, Pb_BarNotifyLeft(tray), w);
+    if (x == actual) return;                 /* 位置正确，一个 SetWindowPos 都不发 */
+    y = (rc.bottom - hgt) / 2;
+    if (y < 0) y = 0;
+    SetWindowPos(app->hwndBar, HWND_TOP, x, y, w, hgt,
+                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    Pb_Trace(L"bar follow: actual=%d -> target=%d (tray_w=%ld)",
+             actual, x, (long)rc.right);
+    app->barX = x;                          /* 留作调试可读，不参与判定 */
 }
 
 static void Pb_BarNum(HDC hdc, int xLeft, int y, const WCHAR *text, COLORREF color)

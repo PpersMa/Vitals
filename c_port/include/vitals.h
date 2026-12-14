@@ -268,6 +268,7 @@ typedef struct PbApp {
     float     dpiScale;
     int       dpi;            /* 96 / 120 / 144 ... */
     int       bar_scale;      /* 条子自己的字号档位（%）：字号特大时按任务栏高度封顶 */
+    int       barX;           /* 已定位时的 x（任务栏客户区坐标）；-1=未定位，供 Pb_BarFollow 复核 */
 
     /* M4：窗口级字体/画刷缓存（WM_CREATE 建、WM_DESTROY 毁、DPI 变更重建） */
     HFONT     fonts[PB_F_COUNT];
@@ -438,6 +439,8 @@ ATOM  Pb_BarRegister(HINSTANCE hInst);
 HWND  Pb_BarCreate(PbApp *app);
 BOOL  Pb_BarAttach(PbApp *app);
 void  Pb_BarDetach(PbApp *app);
+void  Pb_BarFollow(PbApp *app);      /* 每次 UI tick 调用：通知区左缘变了就重定位条子 */
+int   Pb_BarX(const PbApp *app, int trayW, int notifyLeft, int w);  /* 纯计算，供自检 */
 LRESULT CALLBACK Pb_BarWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 void  Pb_BarPaint(HWND hwnd, PbApp *app);
 
