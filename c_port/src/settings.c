@@ -672,9 +672,7 @@ void Pb_UiScaleApply(PbApp *app)
     app->bar_scale = app->cfg.font_scale ? app->cfg.font_scale : 100;
     if (app->hwndBar) {
         if (app->attached) Pb_BarAttach(app);
-        else SetWindowPos(app->hwndBar, NULL, 0, 0,
-                          Pb_S(app, PB_BAR_W), Pb_S(app, PB_BAR_H),
-                          SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        else Pb_BarEnterFloat(app, L"font scale apply", app->dockFloat);
         InvalidateRect(app->hwndBar, NULL, TRUE);
     }
 

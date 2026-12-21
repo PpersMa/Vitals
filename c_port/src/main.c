@@ -3,6 +3,8 @@
 #include "vitals.h"
 #include <shellapi.h>
 #include <objbase.h>   /* CoInitializeEx：ShellExecuteW(runas) 依赖 STA */
+#include <math.h>      /* 本机移植补丁：GCC 14+ 不再隐式声明 isnan */
+#include <stdlib.h>    /* _wgetenv：VITALS_HOME 灰度目录 */
 
 void Pb_ConsoleInit(void)
 {
@@ -128,6 +130,17 @@ static BOOL Pb_AppInit(PbApp *app, HINSTANCE hInst, BOOL selftest, BOOL bothPane
     ZeroMemory(app, sizeof(*app));
     app->hInst = hInst;
     app->selftest = selftest;
+    /* 任务栏自愈/浮窗/去抖状态显式清零（不依赖调用方 ZeroMemory） */
+    app->floating = FALSE;
+    app->dockFloat = FALSE;
+    app->barRetryTick = 0;
+    app->barLostTick = 0;
+    app->followCandX = 0;
+    app->followCandSince = 0;
+    app->lastMoveTick = 0;
+    app->lastDiagTick = 0;
+    app->barDragging = FALSE;
+    app->barDragMoved = FALSE;
     Pb_DpiInit(app);
     /* 顺序敏感：字体高度与全部 Pb_S 尺寸都乘 font_scale，必须先读配置再建字体 */
     Pb_CfgLoad(&app->cfg);
@@ -153,7 +166,7 @@ static BOOL Pb_AppInit(PbApp *app, HINSTANCE hInst, BOOL selftest, BOOL bothPane
 
     app->trayAdded = Pb_TrayRegister(app);
     app->hwndBar = Pb_BarCreate(app);
-    app->attached = Pb_BarAttach(app);
+    Pb_BarApplyMode(app);
 
     app->hwndDetailNet = Pb_DetailCreate(app, FALSE);
     if (bothPanes) app->hwndDetailMach = Pb_DetailCreate(app, TRUE);
@@ -1015,6 +1028,7 @@ int Pb_Run(HINSTANCE hInst, BOOL selftest)
         if (SUCCEEDED(hrCo)) CoUninitialize();
         return 1;
     }
+    if (Pb_BarFloatTest()) Pb_BarEnterFloat(&app, L"--float-test", TRUE);
     app.hwndDetailMach = Pb_DetailCreate(&app, TRUE);
     Pb_Trace(L"AppInit ok msg=%p bar=%p netpane=%p attached=%d",
              (void*)app.hwndMsg, (void*)app.hwndBar,
@@ -1274,21 +1288,80 @@ static int Pb_KillSelftest(void)
     return (killed && gone && protectOk) ? 0 : 1;
 }
 
+/* 灰度/便携目录必须在 Pb_StateMigrate/Pb_CfgLoad 之前确定。
+   优先级：--data-dir=... / --data-dir ... 高于 VITALS_HOME。 */
+static void Pb_ApplyDataDirOverride(int argc, LPWSTR *argv)
+{
+    const WCHAR *env = _wgetenv(L"VITALS_HOME");
+    int i;
+
+    if (env && env[0]) Pb_StateSetDir(env);
+    for (i = 1; i < argc; ++i) {
+        WCHAR *a = argv[i];
+        if (!a) continue;
+        if (wcsncmp(a, L"--data-dir=", 11) == 0) {
+            Pb_StateSetDir(a + 11);
+        } else if (wcscmp(a, L"--data-dir") == 0 && i + 1 < argc) {
+            Pb_StateSetDir(argv[++i]);
+        }
+    }
+}
+
+/* 同一便携数据目录禁止双开：两个 UI 会互写 config/位置并产生两个托盘图标。
+   按目录路径哈希命名互斥量；正式默认目录不启用该限制，保持历史多开行为。 */
+static HANDLE Pb_CanaryInstanceMutex(void)
+{
+    WCHAR dir[MAX_PATH], name[128];
+    unsigned long long h = 1469598103934665603ULL;
+    WCHAR *p;
+    HANDLE m;
+
+    if (!Pb_StateIsCustom()) return NULL;
+    Pb_StateDir(dir, MAX_PATH);
+    for (p = dir; *p; ++p) {
+        WCHAR c = *p;
+        if (c >= L'A' && c <= L'Z') c = (WCHAR)(c - L'A' + L'a');
+        h ^= (unsigned long long)c;
+        h *= 1099511628211ULL;
+    }
+    swprintf(name, 128, L"Local\\VitalsCanary-%016llx", h);
+    m = CreateMutexW(NULL, FALSE, name);
+    if (m && GetLastError() == ERROR_ALREADY_EXISTS) {
+        CloseHandle(m);
+        return INVALID_HANDLE_VALUE;
+    }
+    return m;
+}
+
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, PWSTR lpCmdLine, int nCmdShow)
 {
     int argc = 0;
     LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     int iters = 100;
     int mode = Pb_SelftestMode(argc, argv, &iters);
+    HANDLE canaryMutex;
 
     (void)hPrev;
     (void)nCmdShow;
     (void)lpCmdLine;
 
-    /* 改名遗留：先把旧状态目录搬过来，之后所有读写才落到 %LOCALAPPDATA%\Vitals */
+    Pb_ApplyDataDirOverride(argc, argv);
+
+    /* 改名遗留：先把旧状态目录搬过来，之后所有读写才落到 %LOCALAPPDATA%\Vitals。
+       自定义灰度目录在 Pb_StateMigrate 内直接跳过迁移。 */
     Pb_StateMigrate();
 
-    if (!mode) return Pb_Run(hInst, FALSE);
+    {
+        int fi;
+        for (fi = 1; fi < argc; ++fi)
+            if (wcsstr(argv[fi], L"--float-test")) Pb_BarSetFloatTest(1);
+    }
+
+    if (!mode) {
+        canaryMutex = Pb_CanaryInstanceMutex();
+        if (canaryMutex == INVALID_HANDLE_VALUE) return 0;
+        return Pb_Run(hInst, FALSE);
+    }
     Pb_ConsoleInit();
     if (mode < 0) return Pb_EtwSelftest(-1);   /* 未注册入口：SKIP 退 77，绝不起 GUI */
     if (mode == 2) return Pb_NetSelftest(iters);

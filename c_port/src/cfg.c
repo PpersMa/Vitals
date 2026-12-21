@@ -48,6 +48,12 @@ static BOOL Pb_CfgReadFile(const WCHAR *path, PbCfg *cfg)
     cfg->interval  = Pb_JsonFieldDouble(buf, "interval",  cfg->interval);
     cfg->font_scale = Pb_JsonFieldInt(buf, "font_scale", cfg->font_scale);
     cfg->etw_auto   = Pb_JsonFieldInt(buf, "etw_auto", cfg->etw_auto) ? 1 : 0;
+    cfg->bar_x      = Pb_JsonFieldInt(buf, "bar_x", cfg->bar_x);
+    cfg->bar_y      = Pb_JsonFieldInt(buf, "bar_y", cfg->bar_y);
+    {
+        int bm = Pb_JsonFieldInt(buf, "bar_mode", 0);
+        cfg->bar_mode = (bm == 1 || bm == 2) ? bm : 0;
+    }
     return TRUE;
 }
 
@@ -62,6 +68,9 @@ void Pb_CfgLoad(PbCfg *cfg)
     cfg->interval  = 1.0;
     cfg->font_scale = 100;
     cfg->etw_auto   = 0;   /* 默认关：不擅自弹 UAC */
+    cfg->bar_x      = -1;  /* 浮窗位置未保存：自动贴工作区右下角 */
+    cfg->bar_y      = -1;
+    cfg->bar_mode   = 0;   /* 自动：Win11+ 停靠浮窗，旧系统任务栏嵌入 */
 
     Pb_CfgPathState(state, MAX_PATH);
     Pb_CfgPathExe(exe, MAX_PATH);
@@ -100,11 +109,16 @@ void Pb_CfgSave(const PbCfg *cfg)
                  "  \"temp_crit\": %.10g,\n"
                  "  \"interval\": %.10g,\n"
                  "  \"font_scale\": %d,\n"
-                 "  \"etw_auto\": %d\n"
+                 "  \"etw_auto\": %d,\n"
+                 "  \"bar_x\": %d,\n"
+                 "  \"bar_y\": %d,\n"
+                 "  \"bar_mode\": %d\n"
                  "}\n",
                  cfg->temp_warm, cfg->temp_hot, cfg->temp_crit, cfg->interval,
                  cfg->font_scale ? cfg->font_scale : 100,
-                 cfg->etw_auto ? 1 : 0);
+                 cfg->etw_auto ? 1 : 0,
+                 cfg->bar_x, cfg->bar_y,
+                 (cfg->bar_mode == 1 || cfg->bar_mode == 2) ? cfg->bar_mode : 0);
     if (n <= 0 || n >= (int)sizeof(buf)) return;
 
     h = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,

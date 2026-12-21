@@ -2,6 +2,7 @@
    菜单/1s tick/worker 通知都在这里汇合 */
 #include "vitals.h"
 #include <shellapi.h>
+#include <math.h>      /* 本机移植补丁：GCC 14+ 不再隐式声明 isnan */
 
 #define PB_TRAY_MSG (WM_APP + 1)
 #define PB_TRAY_ID  1
@@ -17,7 +18,9 @@ void Pb_TipUpdate(PbApp *app)
 
     if (!app) return;
     Pb_IntervalLabel(app->cfg.interval > 0.0 ? app->cfg.interval : 1.0, label, 24);
-    swprintf(tip, 128, L"Vitals · 刷新 %s", label);
+    swprintf(tip, 128,
+             Pb_StateIsCustom() ? L"Vitals 灰度 · 刷新 %s" : L"Vitals · 刷新 %s",
+             label);
     if (wcscmp(tip, app->nid.szTip) == 0) return;
     wcsncpy(app->nid.szTip, tip, 127);
     app->nid.szTip[127] = 0;
@@ -99,6 +102,13 @@ void Pb_MenuShow(PbApp *app)
     AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
     /* P3：只跳转，不代改规则。wf.msc 打开不需要提权，能看不能改。 */
     AppendMenuW(menu, MF_STRING, 7, L"Windows 防火墙规则\x2026（需管理员权限）");
+    AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+    /* Win11 XAML 任务栏不合成跨进程嵌入子窗口：悬浮停靠是可见形态；
+       嵌入项保留给 Win10 与愿意实验强制嵌入的用户，选择持久化到 bar_mode。 */
+    AppendMenuW(menu, MF_STRING, 8,
+                (app->attached && !app->floating)
+                    ? L"切换为悬浮停靠（Win11 推荐）"
+                    : L"切换为任务栏嵌入（实验）");
     AppendMenuW(menu, MF_STRING, 6, L"设置\x2026");
     AppendMenuW(menu, MF_STRING, 2, L"退出");
 

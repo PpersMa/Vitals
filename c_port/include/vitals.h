@@ -93,6 +93,8 @@ typedef struct PbCfg {
        所以"字号变 → 整个界面跟着变大"，不另做一套 DPI 适配。 */
     int    font_scale;
     int    etw_auto;    /* 启动时自动拉起精确流量统计采集器（0/1，默认关） */
+    int    bar_x, bar_y;/* 浮窗兜底模式的拖动记忆位置（屏幕物理坐标）；-1=未保存，自动贴右下角 */
+    int    bar_mode;    /* 0=自动(Win11+ 停靠浮窗/旧系统嵌入) 1=强制嵌入 2=强制悬浮 */
 } PbCfg;
 
 typedef struct PbNet {
@@ -270,6 +272,19 @@ typedef struct PbApp {
     int       bar_scale;      /* 条子自己的字号档位（%）：字号特大时按任务栏高度封顶 */
     int       barX;           /* 已定位时的 x（任务栏客户区坐标）；-1=未定位，供 Pb_BarFollow 复核 */
 
+    /* 任务栏自愈 / 浮窗兜底 / 跟随去抖（2026-12-20） */
+    BOOL      floating;       /* TRUE=当前为脱离任务栏的置顶浮窗；与 attached 互斥 */
+    BOOL      dockFloat;      /* TRUE=用户/系统选择的常驻停靠浮窗，不自动回嵌（区别于 explorer 故障临时兜底） */
+    ULONGLONG barRetryTick;   /* 上次尝试重连/重建任务栏窗口的时刻（GetTickCount64） */
+    ULONGLONG barLostTick;    /* 首次检测到任务栏/父窗口丢失的时刻；0=正常 */
+    int       followCandX;    /* 去抖中的候选 x */
+    ULONGLONG followCandSince;/* 候选 x 首次出现的时刻；0=候选已稳定落地或无偏移 */
+    ULONGLONG lastMoveTick;   /* 上次真正 SetWindowPos 移动的时刻，用于回弹抑制 */
+    ULONGLONG lastDiagTick;   /* 托盘子窗口诊断日志限频 */
+    BOOL      barDragging;    /* 浮窗正在被鼠标拖动 */
+    BOOL      barDragMoved;   /* 本次按下后是否真的拖过（用于抑制松手时的点击） */
+    POINT     barDragOff;     /* 拖动时光标相对窗口左上角的偏移 */
+
     /* M4：窗口级字体/画刷缓存（WM_CREATE 建、WM_DESTROY 毁、DPI 变更重建） */
     HFONT     fonts[PB_F_COUNT];
     HBRUSH    brushes[PB_BR_COUNT];
@@ -322,6 +337,8 @@ int   Pb_ConnRows(PbConnSnap *out);
 #define PB_FIXTURE_BADJSON  2
 #define PB_FIXTURE_MISSING  3
 void  Pb_StateDir(WCHAR *dir, DWORD cch);
+void  Pb_StateSetDir(const WCHAR *dir); /* --data-dir/VITALS_HOME：便携/灰度独立状态目录 */
+BOOL  Pb_StateIsCustom(void);
 /* v0.1 改名：%LOCALAPPDATA%\NetSpeedLite → \Vitals。启动最早调用一次，
    把旧目录里的状态文件搬过来（不覆盖新文件，搬空的旧目录才删除）。 */
 void  Pb_StateMigrate(void);
@@ -440,6 +457,12 @@ HWND  Pb_BarCreate(PbApp *app);
 BOOL  Pb_BarAttach(PbApp *app);
 void  Pb_BarDetach(PbApp *app);
 void  Pb_BarFollow(PbApp *app);      /* 每次 UI tick 调用：通知区左缘变了就重定位条子 */
+void  Pb_BarEnterFloat(PbApp *app, const WCHAR *why, BOOL persistent); /* 转置顶浮窗；persistent=常驻停靠不自动回嵌 */
+void  Pb_BarApplyMode(PbApp *app);   /* 按 cfg.bar_mode 与系统版本决定嵌入还是停靠 */
+void  Pb_BarToggleMode(PbApp *app);  /* 托盘菜单：嵌入(实验) ↔ 悬浮停靠 */
+void  Pb_BarSetFloatTest(int on);   /* 维护用 --float-test */
+int   Pb_BarFloatTest(void);
+BOOL  Pb_IsWin11(void);             /* CurrentBuild >= 22000，注册表判定，不依赖 manifest */
 int   Pb_BarX(const PbApp *app, int trayW, int notifyLeft, int w);  /* 纯计算，供自检 */
 LRESULT CALLBACK Pb_BarWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 void  Pb_BarPaint(HWND hwnd, PbApp *app);

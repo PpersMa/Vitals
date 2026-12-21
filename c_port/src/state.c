@@ -7,6 +7,11 @@
 #define PB_MACH_SUBDIR L"\\NetSpeedLite\\"   /* 采集器认的目录，见 Pb_MachineDir 注释 */
 #define PB_FIXTURE L"selftest_net_fixture.json"
 
+/* 灰度/便携通道：--data-dir 或 VITALS_HOME 指定独立状态目录。
+   为空时保持历史行为：%LOCALAPPDATA%\Vitals。 */
+static WCHAR g_stateOverride[MAX_PATH];
+static BOOL  g_stateCustom = FALSE;
+
 static const WCHAR *PB_REAL_FILES[3] = {
     L"etw_stats.json", L"etw_totals.json", L"machine_stats.json"
 };
@@ -18,9 +23,52 @@ typedef struct PbFt3 {
 static PbFt3 snap[3];
 static BOOL snapValid = FALSE;
 
+void Pb_StateSetDir(const WCHAR *dir)
+{
+    WCHAR full[MAX_PATH];
+    size_t len;
+
+    g_stateCustom = FALSE;
+    g_stateOverride[0] = 0;
+    if (!dir || !dir[0]) return;
+
+    /* 相对路径按进程当前目录解析；启动脚本通常传绝对路径，这里兜底。 */
+    if (!GetFullPathNameW(dir, MAX_PATH, full, NULL))
+        wcsncpy(full, dir, MAX_PATH - 1);
+    full[MAX_PATH - 1] = 0;
+
+    len = wcslen(full);
+    if (len > 0 && full[len - 1] != L'\\' && len + 1 < MAX_PATH) {
+        full[len] = L'\\';
+        full[len + 1] = 0;
+    }
+
+    if (SHCreateDirectoryExW(NULL, full, NULL) == ERROR_SUCCESS ||
+        GetFileAttributesW(full) != INVALID_FILE_ATTRIBUTES) {
+        wcsncpy(g_stateOverride, full, MAX_PATH - 1);
+        g_stateOverride[MAX_PATH - 1] = 0;
+        g_stateCustom = TRUE;
+    }
+}
+
+BOOL Pb_StateIsCustom(void)
+{
+    return g_stateCustom;
+}
+
 void Pb_StateDir(WCHAR *dir, DWORD cch)
 {
-    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", dir, cch);
+    DWORD n;
+
+    if (g_stateCustom) {
+        if (cch > 0) {
+            wcsncpy(dir, g_stateOverride, cch - 1);
+            dir[cch - 1] = 0;
+        }
+        return;
+    }
+
+    n = GetEnvironmentVariableW(L"LOCALAPPDATA", dir, cch);
     if (n == 0 || n >= cch) { dir[0] = 0; return; }
     if (wcslen(dir) + wcslen(PB_SUBDIR) + 1 >= cch) { dir[0] = 0; return; }
     wcscat(dir, PB_SUBDIR);
@@ -53,8 +101,12 @@ void Pb_StateMigrate(void)
         L"app_run.log", L"etw_run.log"
     };
     WCHAR base[MAX_PATH], oldd[MAX_PATH], newd[MAX_PATH], o[MAX_PATH], n[MAX_PATH];
-    DWORD i, len = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+    DWORD i, len;
 
+    /* 便携/灰度目录是独立环境，绝不搬移或清理正式 %LOCALAPPDATA% 数据。 */
+    if (g_stateCustom) return;
+
+    len = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
     if (len == 0 || len >= MAX_PATH) return;
     swprintf(newd, MAX_PATH, L"%s\\Vitals", base);
 

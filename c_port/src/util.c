@@ -1,6 +1,7 @@
 /* 格式化与颜色工具：数值全部取自 netspeed_lite.py B+ 色板 :314-331 */
 #include "vitals.h"
 #include <math.h>
+#include <stdlib.h>
 
 /* COLORREF = 0x00BBGGRR */
 #define PB_C_BG      0x261F1B
@@ -195,6 +196,26 @@ int Pb_SB(const PbApp *app, int v)
     return MulDiv(v * pct, dpi, 96 * 100);
 }
 
+/* Win11 判定：不依赖应用 manifest，直接读注册表 CurrentBuild（内部版本号 >=22000）。
+ * 仅用于选择宿主形态：Win11 XAML 任务栏不保证合成跨进程嵌入子窗口。 */
+BOOL Pb_IsWin11(void)
+{
+    HKEY k = NULL;
+    WCHAR buf[32] = {0};
+    DWORD sz = sizeof(buf);
+    LONG rc;
+    int build = 0;
+
+    rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                       L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion",
+                       0, KEY_READ | KEY_WOW64_64KEY, &k);
+    if (rc != ERROR_SUCCESS) return FALSE;
+    rc = RegQueryValueExW(k, L"CurrentBuild", NULL, NULL, (LPBYTE)buf, &sz);
+    RegCloseKey(k);
+    if (rc == ERROR_SUCCESS) build = _wtoi(buf);
+    return build >= 22000;
+}
+
 /* HH:MM:SS（本地时间），状态行右端用 */
 void Pb_TimeNow(WCHAR *out, int cch)
 {
@@ -216,12 +237,14 @@ static WCHAR g_tracePath[MAX_PATH];
 
 static const WCHAR *TracePath(void)
 {
-    WCHAR base[MAX_PATH];
-    DWORD n;
+    WCHAR dir[MAX_PATH];
     if (g_tracePath[0]) return g_tracePath;
-    n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
-    if (n == 0 || n >= MAX_PATH) return NULL;
-    _snwprintf(g_tracePath, MAX_PATH, L"%s\\Vitals\\app_run.log", base);
+    /* 必须与配置/flag 共用 Pb_StateDir，否则 --data-dir 灰度实例仍会写、
+       甚至 Pb_TraceReset 清空正式 %LOCALAPPDATA%\Vitals\app_run.log。 */
+    Pb_StateDir(dir, MAX_PATH);
+    if (!dir[0]) return NULL;
+    CreateDirectoryW(dir, NULL);
+    _snwprintf(g_tracePath, MAX_PATH, L"%sapp_run.log", dir);
     return g_tracePath;
 }
 

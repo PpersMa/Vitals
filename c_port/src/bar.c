@@ -14,6 +14,12 @@
 /* --dpi-sim=N 的落点：0=关闭（用真实 GetDeviceCaps） */
 static int g_dpiSim = 0;
 
+/* 维护用 --float-test：启动即浮窗且不自动重嵌，便于人工验证兜底窗与拖动。
+   正常路径恒为 0，不影响自愈状态机。 */
+static int g_floatTest = 0;
+void Pb_BarSetFloatTest(int on) { g_floatTest = on ? 1 : 0; }
+int  Pb_BarFloatTest(void)      { return g_floatTest; }
+
 void Pb_DpiInit(PbApp *app)
 {
     HMODULE h = LoadLibraryW(L"shcore.dll");
@@ -146,33 +152,226 @@ BOOL Pb_BarAttach(PbApp *app)
     /* 附着判定不能用 GetParent：本窗口带 WS_POPUP，GetParent 返回的是 owner（恒 NULL），
        于是这函数以前**永远返回 FALSE** → attached=0 → WM_LBUTTONUP 被 gate 掉，
        条子点不动（只能靠双击）。GetAncestor(GA_PARENT) 拿的是真父窗口。 */
-    return GetAncestor(app->hwndBar, GA_PARENT) == tray;
+    if (GetAncestor(app->hwndBar, GA_PARENT) != tray) return FALSE;
+    app->attached = TRUE;
+    app->floating = FALSE;
+    app->dockFloat = FALSE;
+    app->barLostTick = 0;
+    app->followCandX = x;
+    app->followCandSince = 0;
+    return TRUE;
 }
 
 void Pb_BarDetach(PbApp *app)
 {
     if (app->hwndBar && app->attached) SetParent(app->hwndBar, NULL);
     app->attached = FALSE;
+    app->floating = FALSE;
+    app->dockFloat = FALSE;
     app->barX = -1;
 }
 
-/* 托盘区布局复核（2026-12-14 用户报障：托盘多出一个图标 / 折叠按钮出现时，
-   通知区左缘被挤到左边，条子留在原位不动）。
-   Pb_BarAttach 只在启动（和设置页改字号）时算一次 x，之后没有任何重定位路径。
-   这里在每次 UI tick 调一次：用与 attach 完全相同的 Pb_BarX 重算，
-   只有 x 真的变了才发一个 SetWindowPos。不碰 SetParent、不重算 bar_scale——
-   那是 Pb_BarAttach 的职责，重复做会引入副作用。
-   不依赖系统消息：Windows 不保证托盘重排时发 WM_SETTINGCHANGE 之类的通知，
-   轮询是当前唯一可靠且成本可忽略的路子（一次 FindWindow + 两次 GetWindowRect）。 */
+/* ---- 任务栏自愈 / 浮窗兜底 / 跟随去抖（2026-12-20） ---- */
+#define PB_BAR_RETRY_MS    3000   /* 任务栏丢失后重连/重建限频 */
+#define PB_BAR_LOST_GRACE  8000   /* 任务栏持续不存在这么久就转浮窗 */
+#define PB_FOLLOW_DWELL_MS 2500   /* 通知区新位置需稳定这么久才移动，过滤瞬态图标 */
+#define PB_FOLLOW_SETTLE_MS 15000 /* 一次移动后这么久内进入"回弹观察" */
+#define PB_FOLLOW_REVERSE_MS 8000 /* 回弹观察期内要求候选稳定更久，抑制 A↔B 来回追 */
+#define PB_BAR_DIAG_MS    15000   /* 托盘子窗口诊断日志限频 */
+
+static void Pb_BarClampToWork(int w, int hgt, int *x, int *y)
+{
+    RECT work;
+    if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0)) return;
+    if (*x < work.left) *x = work.left;
+    if (*y < work.top)  *y = work.top;
+    if (*x + w > work.right)  *x = work.right - w;
+    if (*y + hgt > work.bottom) *y = work.bottom - hgt;
+    if (*x < work.left) *x = work.left;
+    if (*y < work.top)  *y = work.top;
+}
+
+/* 浮窗位置：优先用户拖动后保存的坐标，否则贴主显示器工作区右下角
+   （工作区已排除任务栏，等价于旧 Python 版"任务栏上方 6px"）。 */
+static void Pb_BarFloatPlace(PbApp *app)
+{
+    int w = Pb_SB(app, PB_BAR_W), hgt = Pb_SB(app, PB_BAR_H);
+    int x, y;
+    RECT work;
+
+    if (app->cfg.bar_x >= 0 && app->cfg.bar_y >= 0) {
+        x = app->cfg.bar_x;
+        y = app->cfg.bar_y;
+    } else if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0)) {
+        x = work.right - w - Pb_SB(app, 6);
+        y = work.bottom - hgt - Pb_SB(app, 6);
+    } else {
+        x = 100;
+        y = 100;
+    }
+    Pb_BarClampToWork(w, hgt, &x, &y);
+    SetWindowPos(app->hwndBar, HWND_TOPMOST, x, y, w, hgt,
+                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    app->barX = -1;
+}
+
+void Pb_BarEnterFloat(PbApp *app, const WCHAR *why, BOOL persistent)
+{
+    if (!app || !app->hwndBar) return;
+    /* explorer 重启会连带销毁作为子窗口的状态条，句柄失效时先重建为顶层窗 */
+    if (!IsWindow(app->hwndBar)) {
+        app->bar_scale = app->cfg.font_scale ? app->cfg.font_scale : 100;
+        app->hwndBar = Pb_BarCreate(app);
+        if (!app->hwndBar) return;
+    }
+    SetParent(app->hwndBar, NULL);
+    Pb_BarFloatPlace(app);
+    app->attached = FALSE;
+    app->floating = TRUE;
+    /* persistent=用户模式选择/Win11 默认停靠：看门狗不得自动回嵌（Win11 嵌入不可见）；
+       FALSE=explorer 故障的临时兜底，任务栏恢复后仍应自动重连。 */
+    app->dockFloat = persistent ? TRUE : FALSE;
+    app->barLostTick = 0;
+    app->followCandSince = 0;
+    Pb_Trace(L"bar enter float (%s): %s",
+             persistent ? L"dock" : L"temporary", why ? why : L"");
+}
+
+/* 尝试重新嵌入当前任务栏；任务栏在但旧子窗已被销毁时先重建窗口。 */
+static BOOL Pb_BarReattach(PbApp *app)
+{
+    HWND tray = FindWindowW(L"Shell_TrayWnd", NULL);
+    if (!tray) return FALSE;
+    if (!IsWindow(app->hwndBar)) {
+        app->bar_scale = app->cfg.font_scale ? app->cfg.font_scale : 100;
+        app->hwndBar = Pb_BarCreate(app);
+        if (!app->hwndBar) return FALSE;
+        Pb_Trace(L"bar window recreated (taskbar restarted)");
+    }
+    if (!Pb_BarAttach(app)) return FALSE;   /* 成功时内部清 floating/dockFloat */
+    Pb_Trace(L"bar reattached to Shell_TrayWnd");
+    return TRUE;
+}
+
+/* 按配置与系统版本决定宿主形态。
+   Win11（Build>=22000）的 XAML 任务栏不合成跨进程子窗口：句柄存在、命中测试与
+   PrintWindow 都正常，但屏幕上不可见（2026-12-20 真机实测，运行时补 WS_CHILD
+   也无效）。因此自动模式在 Win11 直接使用顶层停靠浮窗；Win10 仍嵌入任务栏。 */
+void Pb_BarApplyMode(PbApp *app)
+{
+    int mode;
+    BOOL wantEmbed;
+
+    if (!app || !app->hwndBar) return;
+    mode = app->cfg.bar_mode;
+    wantEmbed = (mode == 1) || (mode == 0 && !Pb_IsWin11());
+
+    if (wantEmbed) {
+        app->dockFloat = FALSE;
+        app->barRetryTick = 0;
+        if (Pb_BarAttach(app)) {
+            Pb_Trace(L"bar mode: embedded (bar_mode=%d win11=%d)",
+                     mode, Pb_IsWin11() ? 1 : 0);
+            return;
+        }
+        Pb_BarEnterFloat(app, L"embed unavailable at startup", FALSE);
+        return;
+    }
+
+    Pb_BarEnterFloat(app,
+                     mode == 2 ? L"bar_mode=2 forced dock"
+                               : L"win11 xaml taskbar dock default",
+                     TRUE);
+}
+
+/* 托盘菜单：嵌入(实验) ↔ 悬浮停靠，选择立即生效并落盘。 */
+void Pb_BarToggleMode(PbApp *app)
+{
+    if (!app || !app->hwndBar) return;
+
+    if (app->attached && !app->floating) {
+        app->cfg.bar_mode = 2;
+        Pb_CfgSave(&app->cfg);
+        Pb_BarEnterFloat(app, L"user switched to dock float", TRUE);
+        return;
+    }
+
+    app->cfg.bar_mode = 1;
+    Pb_CfgSave(&app->cfg);
+    app->dockFloat = FALSE;
+    app->barRetryTick = 0;
+    if (!Pb_BarReattach(app))
+        Pb_BarEnterFloat(app, L"forced embed unavailable", FALSE);
+}
+
+/* 诊断：枚举 TrayNotifyWnd 直接子窗口，定位是哪个图标/指示器改变了左缘。 */
+static void Pb_BarDiagNotify(HWND tray)
+{
+    HWND notify = FindWindowExW(tray, NULL, L"TrayNotifyWnd", NULL);
+    HWND c;
+    int n = 0;
+    if (!notify) { Pb_Trace(L"bar diag: TrayNotifyWnd not found"); return; }
+    for (c = FindWindowExW(notify, NULL, NULL, NULL);
+         c && n < 12;
+         c = FindWindowExW(notify, c, NULL, NULL), ++n) {
+        WCHAR cls[64];
+        RECT r;
+        cls[0] = 0;
+        GetClassNameW(c, cls, 64);
+        if (GetWindowRect(c, &r))
+            Pb_Trace(L"bar diag child[%d] %s %ld,%ld %ldx%ld",
+                      n, cls, (long)r.left, (long)r.top,
+                      (long)(r.right - r.left), (long)(r.bottom - r.top));
+    }
+}
+
+/* 每个 UI tick 复核位置，同时承担任务栏看门狗职责：
+   - 浮窗态：限频尝试重新嵌入；
+   - 嵌入态发现父窗口/任务栏丢失：限频重连，持续丢失超过宽限则转浮窗；
+   - 正常态：通知区左缘的新目标需稳定 PB_FOLLOW_DWELL_MS 才落地，
+     过滤 Win11 输入法/折叠按钮等瞬态重排，避免状态条来回滑动。
+   不依赖系统消息：Windows 不保证托盘重排或 explorer 重启时发统一通知。 */
 void Pb_BarFollow(PbApp *app)
 {
     HWND tray;
     RECT rc, wr;
     POINT org = { 0, 0 };
     int w, hgt, x, y, actual;
-    if (!app || !app->hwndBar || !app->attached) return;
+    ULONGLONG now;
+
+    if (!app || !app->hwndBar) return;
+    now = GetTickCount64();
+
+    if (app->floating || !app->attached) {
+        if (app->dockFloat) {
+            /* 常驻停靠：不自动回嵌；仅在窗口意外销毁时原地重建顶层窗。 */
+            if (!IsWindow(app->hwndBar))
+                Pb_BarEnterFloat(app, L"dock window recreated", TRUE);
+            return;
+        }
+        if (!g_floatTest && now - app->barRetryTick >= PB_BAR_RETRY_MS) {
+            app->barRetryTick = now;
+            Pb_BarReattach(app);
+        }
+        return;
+    }
+
     tray = FindWindowW(L"Shell_TrayWnd", NULL);
-    if (!tray || !GetClientRect(tray, &rc)) return;
+    if (!tray || !IsWindow(app->hwndBar) ||
+        GetAncestor(app->hwndBar, GA_PARENT) != tray) {
+        if (!app->barLostTick) app->barLostTick = now;
+        if (now - app->barRetryTick >= PB_BAR_RETRY_MS) {
+            app->barRetryTick = now;
+            if (Pb_BarReattach(app)) return;
+        }
+        /* explorer 长时间没起来：转浮窗，保证状态条仍在屏幕上 */
+        if (now - app->barLostTick >= PB_BAR_LOST_GRACE)
+            Pb_BarEnterFloat(app, L"taskbar unavailable beyond grace", FALSE);
+        return;
+    }
+    app->barLostTick = 0;
+
+    if (!GetClientRect(tray, &rc)) return;
     /* 比较「窗口实际在哪」而不是「自己上次设了什么」：既能跟上通知区左缘变化，
        也能纠正 explorer 或外部把子窗口挪走的情况。ClientToScreen 把客户区原点
        换到屏幕坐标，这样 actual 与 SetWindowPos 的 x 是同一套口径。 */
@@ -181,14 +380,43 @@ void Pb_BarFollow(PbApp *app)
     w   = Pb_SB(app, PB_BAR_W);
     hgt = Pb_SB(app, PB_BAR_H);
     x   = Pb_BarX(app, rc.right, Pb_BarNotifyLeft(tray), w);
-    if (x == actual) return;                 /* 位置正确，一个 SetWindowPos 都不发 */
+
+    if (x == actual) {
+        app->followCandX = x;
+        app->followCandSince = 0;
+        return;
+    }
+
+    /* 首次出现新目标：开始计时并留一份托盘结构诊断（限频）。 */
+    if (app->followCandX != x || !app->followCandSince) {
+        app->followCandX = x;
+        app->followCandSince = now;
+        if (now - app->lastDiagTick >= PB_BAR_DIAG_MS) {
+            app->lastDiagTick = now;
+            Pb_Trace(L"bar target shift actual=%d -> candidate=%d (tray_w=%ld); notify children:",
+                     actual, x, (long)rc.right);
+            Pb_BarDiagNotify(tray);
+        }
+    }
+    /* 刚移动过又出现反向候选时（托盘 A↔B 回弹），延长稳定观察时间，
+       避免状态条追着瞬态布局反复滑动；持续不变的真实布局最终仍会落地。 */
+    {
+        DWORD dwell = PB_FOLLOW_DWELL_MS;
+        if (app->lastMoveTick &&
+            now - app->lastMoveTick < PB_FOLLOW_SETTLE_MS)
+            dwell = PB_FOLLOW_REVERSE_MS;
+        if (now - app->followCandSince < dwell) return;
+    }
+
     y = (rc.bottom - hgt) / 2;
     if (y < 0) y = 0;
     SetWindowPos(app->hwndBar, HWND_TOP, x, y, w, hgt,
                  SWP_NOACTIVATE | SWP_SHOWWINDOW);
     Pb_Trace(L"bar follow: actual=%d -> target=%d (tray_w=%ld)",
              actual, x, (long)rc.right);
-    app->barX = x;                          /* 留作调试可读，不参与判定 */
+    app->barX = x;
+    app->followCandSince = 0;
+    app->lastMoveTick = now;
 }
 
 static void Pb_BarNum(HDC hdc, int xLeft, int y, const WCHAR *text, COLORREF color)
@@ -287,6 +515,18 @@ void Pb_BarPaint(HWND hwnd, PbApp *app)
     }
 
     SelectObject(hdc, hOld);
+
+    /* 便携灰度实例加橙色描边，避免与正式版浮窗混淆；默认通道不绘制。 */
+    if (Pb_StateIsCustom()) {
+        HPEN pen = CreatePen(PS_SOLID, Pb_SB(app, 2), RGB(255, 166, 0));
+        HGDIOBJ oldPen = SelectObject(hdc, pen);
+        HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        Rectangle(hdc, 1, 1, r.right - 1, r.bottom - 1);
+        SelectObject(hdc, oldBrush);
+        SelectObject(hdc, oldPen);
+        DeleteObject(pen);
+    }
+
     EndPaint(hwnd, &ps);
 }
 
@@ -304,18 +544,85 @@ LRESULT CALLBACK Pb_BarWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_PAINT:
         Pb_BarPaint(hwnd, app);
         return 0;
+    case WM_LBUTTONDOWN:
+        /* 浮窗态按住可拖动；嵌入态是任务栏子窗，不拦截按下事件 */
+        if (app && app->floating) {
+            POINT pt;
+            RECT r;
+            SetCapture(hwnd);
+            app->barDragging = TRUE;
+            app->barDragMoved = FALSE;
+            GetCursorPos(&pt);
+            if (GetWindowRect(hwnd, &r)) {
+                app->barDragOff.x = pt.x - r.left;
+                app->barDragOff.y = pt.y - r.top;
+            }
+            return 0;
+        }
+        break;
+
+    case WM_MOUSEMOVE:
+        if (app && app->barDragging && (wp & MK_LBUTTON)) {
+            POINT pt;
+            RECT r;
+            int nx, ny, dx, dy, w, hgt;
+            GetCursorPos(&pt);
+            nx = pt.x - app->barDragOff.x;
+            ny = pt.y - app->barDragOff.y;
+            if (!app->barDragMoved && GetWindowRect(hwnd, &r)) {
+                dx = nx - r.left; if (dx < 0) dx = -dx;
+                dy = ny - r.top;  if (dy < 0) dy = -dy;
+                if (dx > 3 || dy > 3) app->barDragMoved = TRUE;
+            }
+            if (app->barDragMoved) {
+                w = Pb_SB(app, PB_BAR_W);
+                hgt = Pb_SB(app, PB_BAR_H);
+                Pb_BarClampToWork(w, hgt, &nx, &ny);
+                SetWindowPos(hwnd, HWND_TOPMOST, nx, ny, 0, 0,
+                             SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+            return 0;
+        }
+        break;
+
     case WM_LBUTTONDBLCLK:
-        if (app) {
+        if (app && !app->barDragMoved) {
             int x = (int)(short)LOWORD(lp);
             Pb_DetailToggle(app, x < Pb_SB(app, PB_NET_SPLIT) ? PB_KIND_NET : PB_KIND_MACH);
         }
         return 0;
     case WM_LBUTTONUP:
-        if (app && app->attached) {
-            int x = (int)(short)LOWORD(lp);
-            Pb_DetailToggle(app, x < Pb_SB(app, PB_NET_SPLIT) ? PB_KIND_NET : PB_KIND_MACH);
+        if (app) {
+            BOOL dragged = app->barDragMoved;
+            if (app->barDragging) {
+                ReleaseCapture();
+                app->barDragging = FALSE;
+                if (dragged) {
+                    RECT r;
+                    if (GetWindowRect(hwnd, &r)) {
+                        app->cfg.bar_x = r.left;
+                        app->cfg.bar_y = r.top;
+                        Pb_CfgSave(&app->cfg);
+                    }
+                    app->barDragMoved = FALSE;
+                    return 0;   /* 拖动收尾，不触发"点击展开详情" */
+                }
+            }
+            app->barDragMoved = FALSE;
+            /* 嵌入态与浮窗态都允许点击；旧代码只认 attached，浮窗点不动 */
+            if (app->attached || app->floating) {
+                int x = (int)(short)LOWORD(lp);
+                Pb_DetailToggle(app, x < Pb_SB(app, PB_NET_SPLIT) ? PB_KIND_NET : PB_KIND_MACH);
+            }
         }
         return 0;
+
+    case WM_CAPTURECHANGED:
+        if (app) {
+            app->barDragging = FALSE;
+            app->barDragMoved = FALSE;
+        }
+        break;
     case WM_RBUTTONUP:
         if (app) Pb_MenuShow(app);
         return 0;
@@ -337,6 +644,7 @@ LRESULT CALLBACK Pb_BarWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     InvalidateRect(app->panes[PB_KIND_NET].hwnd, NULL, FALSE);
             }
             else if (id == 6) Pb_SettingsOpen(app);
+            else if (id == 8) Pb_BarToggleMode(app);
             else if (id == 7) Pb_ShellOpenFirewall();
             else if (id == 2) { Pb_EtwShutdown(app); PostQuitMessage(0); }
             else if (id >= 10 && id < 14) Pb_IntervalSet(app, id - 10);
